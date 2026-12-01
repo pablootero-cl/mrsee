@@ -1,0 +1,1473 @@
+use crate::codecs::{self, CodecStatus};
+use crate::config::{AppConfig, AppTheme, Language};
+use crate::i18n::tr;
+use crate::media_scanner::{scan_directory, MediaEntry, MediaKind};
+use crate::photo_engine::PhotoSession;
+use crate::video_engine::VideoSession;
+use egui::{
+    Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    Vec2,
+};
+use image::{GenericImageView, ImageFormat};
+use std::fs;
+use std::path::PathBuf;
+
+pub struct MRSeeApp {
+    pub config: AppConfig,
+    pub current_dir: PathBuf,
+    pub subdirs: Vec<PathBuf>,
+    pub files: Vec<MediaEntry>,
+    pub selected_index: Option<usize>,
+    pub photo: Option<PhotoSession>,
+    pub video: Option<VideoSession>,
+    pub fullscreen: bool,
+    pub show_about: bool,
+    pub status_msg: String,
+    pub new_meta_key: String,
+    pub new_meta_val: String,
+    pub timeline_ratio: f64,
+    pub initial_theme_applied: bool,
+
+    // Visualización de foto (ajustada por defecto o tamaño original)
+    pub fit_to_screen: bool,
+    pub show_rename_modal: bool,
+    pub rename_input: String,
+    pub show_delete_confirm: bool,
+
+    // Códecs multimedia (FFmpeg)
+    pub codec_status: CodecStatus,
+    pub show_codec_modal: bool,
+    pub codec_feedback: Option<String>,
+
+    // Redimensionar
+    pub show_resize_panel: bool,
+    pub resize_w_input: String,
+    pub resize_h_input: String,
+    pub resize_keep_aspect: bool,
+
+    // Recortar con ratón + ajuste numérico opcional
+    pub show_crop_panel: bool,
+    pub crop_x_input: String,
+    pub crop_y_input: String,
+    pub crop_w_input: String,
+    pub crop_h_input: String,
+    pub drag_start_pos: Option<Pos2>,
+    pub drag_current_pos: Option<Pos2>,
+}
+
+impl MRSeeApp {
+    pub fn new(ctx: &egui::Context) -> Self {
+        install_cjk_font(ctx);
+        let config = AppConfig::load();
+        apply_theme(ctx, config.theme);
+        let t = tr(config.language);
+
+        let codec_status = codecs::check_codecs();
+        let show_codec_modal = !codec_status.is_complete();
+
+        let start_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut app = Self {
+            config,
+            current_dir: start_dir.clone(),
+            subdirs: Vec::new(),
+            files: Vec::new(),
+            selected_index: None,
+            photo: None,
+            video: None,
+            fullscreen: false,
+            show_about: false,
+            status_msg: t.private_mode.to_string(),
+            new_meta_key: String::new(),
+            new_meta_val: String::new(),
+            timeline_ratio: 0.0,
+            initial_theme_applied: false,
+            fit_to_screen: true,
+            show_rename_modal: false,
+            rename_input: String::new(),
+            show_delete_confirm: false,
+            codec_status,
+            show_codec_modal,
+            codec_feedback: None,
+            show_resize_panel: false,
+            resize_w_input: String::new(),
+            resize_h_input: String::new(),
+            resize_keep_aspect: true,
+            show_crop_panel: false,
+            crop_x_input: "0".to_string(),
+            crop_y_input: "0".to_string(),
+            crop_w_input: String::new(),
+            crop_h_input: String::new(),
+            drag_start_pos: None,
+            drag_current_pos: None,
+        };
+        app.reload_dir(start_dir, ctx);
+        app
+    }
+
+    fn set_theme(&mut self, theme: AppTheme, ctx: &egui::Context) {
+        self.config.theme = theme;
+        apply_theme(ctx, theme);
+        self.config.save();
+        ctx.request_repaint();
+    }
+
+    fn set_language(&mut self, lang: Language, ctx: &egui::Context) {
+        self.config.language = lang;
+        self.config.save();
+        ctx.request_repaint();
+    }
+
+    fn sync_edit_inputs_from_photo(&mut self) {
+        if let Some(photo) = &self.photo {
+            let (w, h) = photo.image.dimensions();
+            self.resize_w_input = w.to_string();
+            self.resize_h_input = h.to_string();
+            self.crop_x_input = "0".to_string();
+            self.crop_y_input = "0".to_string();
+            self.crop_w_input = w.to_string();
+            self.crop_h_input = h.to_string();
+            self.rename_input = photo
+                .source_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        self.drag_start_pos = None;
+        self.drag_current_pos = None;
+    }
+
+    fn update_crop_inputs_from_rect(
+        &mut self,
+        crop_rect: Rect,
+        fitted_rect: Rect,
+        img_w: u32,
+        img_h: u32,
+    ) {
+        if fitted_rect.width() <= 1.0 || fitted_rect.height() <= 1.0 || img_w == 0 || img_h == 0 {
+            return;
+        }
+        let clamped = crop_rect.intersect(fitted_rect);
+        let rel_x = ((clamped.min.x - fitted_rect.min.x) / fitted_rect.width()).clamp(0.0, 1.0);
+        let rel_y = ((clamped.min.y - fitted_rect.min.y) / fitted_rect.height()).clamp(0.0, 1.0);
+        let rel_w = (clamped.width() / fitted_rect.width()).clamp(0.0, 1.0 - rel_x);
+        let rel_h = (clamped.height() / fitted_rect.height()).clamp(0.0, 1.0 - rel_y);
+
+        let px_x = (rel_x * img_w as f32).round() as u32;
+        let px_y = (rel_y * img_h as f32).round() as u32;
+        let px_w = ((rel_w * img_w as f32).round() as u32)
+            .max(1)
+            .min(img_w.saturating_sub(px_x));
+        let px_h = ((rel_h * img_h as f32).round() as u32)
+            .max(1)
+            .min(img_h.saturating_sub(px_y));
+
+        self.crop_x_input = px_x.to_string();
+        self.crop_y_input = px_y.to_string();
+        self.crop_w_input = px_w.to_string();
+        self.crop_h_input = px_h.to_string();
+    }
+
+    fn rename_current_photo(&mut self, new_name_raw: &str, ctx: &egui::Context) -> Result<(), String> {
+        let Some(photo) = &mut self.photo else {
+            return Err("No hay imagen activa".to_string());
+        };
+        let trimmed = new_name_raw.trim();
+        if trimmed.is_empty() {
+            return Err("El nombre no puede estar vacío".to_string());
+        }
+
+        let parent = photo
+            .source_path
+            .parent()
+            .ok_or_else(|| "Ruta de carpeta inválida".to_string())?;
+
+        let mut target = parent.join(trimmed);
+        if target.extension().is_none() {
+            if let Some(ext) = photo.source_path.extension() {
+                target.set_extension(ext);
+            }
+        }
+
+        if target == photo.source_path {
+            return Ok(());
+        }
+        if target.exists() {
+            return Err("Ya existe un archivo con ese nombre".to_string());
+        }
+
+        fs::rename(&photo.source_path, &target)
+            .map_err(|e| format!("Error al renombrar archivo: {e}"))?;
+
+        let new_file_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let current_dir = self.current_dir.clone();
+        let (_, files) = scan_directory(&current_dir);
+        self.files = files;
+        let new_idx = self.files.iter().position(|f| f.path == target);
+        self.selected_index = new_idx;
+        self.reload_dir(current_dir, ctx);
+        if let Some(idx) = self.files.iter().position(|f| f.path == target) {
+            self.select_index(idx, ctx);
+        }
+        self.status_msg = format!("Renombrado a: {new_file_name}");
+        Ok(())
+    }
+
+    fn delete_current_photo(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let Some(photo) = &self.photo else {
+            return Err("No hay imagen activa".to_string());
+        };
+        let target = photo.source_path.clone();
+        let deleted_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.to_string_lossy().into_owned());
+
+        fs::remove_file(&target).map_err(|e| format!("Error al eliminar archivo: {e}"))?;
+
+        let prev_idx = self.selected_index.unwrap_or(0);
+        let current_dir = self.current_dir.clone();
+        let (_, files) = scan_directory(&current_dir);
+        self.files = files;
+        self.photo = None;
+        self.video = None;
+
+        if !self.files.is_empty() {
+            let next_idx = prev_idx.min(self.files.len() - 1);
+            self.select_index(next_idx, ctx);
+        } else {
+            self.selected_index = None;
+            self.status_msg = tr(self.config.language).no_media.to_string();
+        }
+        self.status_msg = format!("Eliminado: {deleted_name}");
+        Ok(())
+    }
+
+    pub fn reload_dir(&mut self, dir: PathBuf, ctx: &egui::Context) {
+        self.video = None;
+        self.photo = None;
+        self.timeline_ratio = 0.0;
+        self.show_resize_panel = false;
+        self.show_crop_panel = false;
+        self.show_rename_modal = false;
+        self.show_delete_confirm = false;
+        self.drag_start_pos = None;
+        self.drag_current_pos = None;
+
+        let (subdirs, files) = scan_directory(&dir);
+        self.current_dir = dir;
+        self.subdirs = subdirs;
+        self.files = files;
+
+        if !self.files.is_empty() {
+            self.select_index(0, ctx);
+        } else {
+            self.selected_index = None;
+            self.status_msg = tr(self.config.language).no_media.to_string();
+        }
+    }
+
+    pub fn select_index(&mut self, idx: usize, ctx: &egui::Context) {
+        if idx >= self.files.len() {
+            return;
+        }
+        self.video = None;
+        self.photo = None;
+        self.timeline_ratio = 0.0;
+        self.show_resize_panel = false;
+        self.show_crop_panel = false;
+        self.show_rename_modal = false;
+        self.show_delete_confirm = false;
+        self.drag_start_pos = None;
+        self.drag_current_pos = None;
+
+        self.selected_index = Some(idx);
+        let entry = self.files[idx].clone();
+
+        match entry.kind {
+            MediaKind::Image => match PhotoSession::load(&entry.path, ctx) {
+                Ok(session) => {
+                    self.photo = Some(session);
+                    self.fit_to_screen = true;
+                    self.sync_edit_inputs_from_photo();
+                    self.status_msg = format!("({}/{}) {}", idx + 1, self.files.len(), entry.name);
+                }
+                Err(e) => self.status_msg = e,
+            },
+            MediaKind::Video => {
+                if !self.codec_status.is_complete() {
+                    self.codec_status = codecs::check_codecs();
+                    if !self.codec_status.is_complete() {
+                        self.show_codec_modal = true;
+                    }
+                }
+                let session = VideoSession::load(&entry.path, ctx);
+                self.video = Some(session);
+                self.status_msg = format!("({}/{}) {}", idx + 1, self.files.len(), entry.name);
+            }
+        }
+    }
+
+    pub fn step_media(&mut self, delta: isize, ctx: &egui::Context) {
+        if self.files.is_empty() {
+            return;
+        }
+        let len = self.files.len() as isize;
+        let current = self.selected_index.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        self.select_index(next, ctx);
+    }
+
+    fn handle_global_input(&mut self, ctx: &egui::Context) {
+        let mut action_exit_fs = false;
+        let mut action_toggle_fs = false;
+        let mut action_step: Option<isize> = None;
+        let mut action_toggle_play = false;
+
+        let modal_open = self.show_about
+            || self.show_codec_modal
+            || self.show_rename_modal
+            || self.show_delete_confirm;
+
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::Escape) {
+                if self.show_delete_confirm {
+                    self.show_delete_confirm = false;
+                } else if self.show_rename_modal {
+                    self.show_rename_modal = false;
+                } else if self.show_codec_modal {
+                    self.show_codec_modal = false;
+                } else if self.show_about {
+                    self.show_about = false;
+                } else if self.fullscreen {
+                    action_exit_fs = true;
+                }
+            }
+            if i.key_pressed(egui::Key::F11) {
+                action_toggle_fs = true;
+            }
+            if !self.show_crop_panel && !modal_open {
+                if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowDown) {
+                    action_step = Some(1);
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowUp) {
+                    action_step = Some(-1);
+                }
+                let scroll_y = i.smooth_scroll_delta.y;
+                if scroll_y.abs() > 2.0 && !self.files.is_empty() && self.fit_to_screen {
+                    if scroll_y < 0.0 {
+                        action_step = Some(1);
+                    } else {
+                        action_step = Some(-1);
+                    }
+                }
+            }
+            if i.key_pressed(egui::Key::Space) && !modal_open {
+                action_toggle_play = true;
+            }
+        });
+
+        if action_exit_fs {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        if action_toggle_fs {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if let Some(delta) = action_step {
+            self.step_media(delta, ctx);
+        }
+        if action_toggle_play {
+            if let Some(v) = &mut self.video {
+                let next_play = !v.playing;
+                v.set_playing(next_play, ctx);
+            }
+        }
+    }
+}
+
+impl eframe::App for MRSeeApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.config.save();
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.initial_theme_applied {
+            apply_theme(ctx, self.config.theme);
+            self.initial_theme_applied = true;
+        }
+
+        let t = tr(self.config.language);
+        let is_dark = self.config.theme == AppTheme::Dark;
+
+        let heading_color = if is_dark {
+            Color32::from_rgb(248, 250, 252)
+        } else {
+            Color32::from_rgb(15, 23, 42)
+        };
+        let muted_color = if is_dark {
+            Color32::from_rgb(148, 163, 184)
+        } else {
+            Color32::from_rgb(71, 85, 105)
+        };
+        let accent_color = if is_dark {
+            Color32::from_rgb(56, 189, 248)
+        } else {
+            Color32::from_rgb(2, 132, 199)
+        };
+        let track_bg = if is_dark {
+            Color32::from_rgb(30, 41, 59)
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        };
+
+        if let Some(v) = &mut self.video {
+            v.tick(ctx);
+            if v.duration_secs > 0.0 {
+                self.timeline_ratio = (v.position_secs / v.duration_secs).clamp(0.0, 1.0);
+            }
+            if v.playing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
+
+        self.handle_global_input(ctx);
+
+        let screen_rect = ctx.screen_rect();
+        let side_width = (screen_rect.width() * 0.18).clamp(180.0, 280.0);
+
+        let mut need_sync_inputs = false;
+        let mut need_close_crop = false;
+        let mut need_close_resize = false;
+        let mut new_theme_selected: Option<AppTheme> = None;
+        let mut new_lang_selected: Option<Language> = None;
+
+        if !self.fullscreen {
+            egui::TopBottomPanel::top("top_toolbar")
+                .exact_height(42.0)
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if ui.button(format!("📁 {}", t.folder)).clicked() {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                self.reload_dir(folder, ctx);
+                            }
+                        }
+
+                        let fs_text = if self.fullscreen {
+                            t.exit_fullscreen
+                        } else {
+                            t.fullscreen
+                        };
+                        if ui.button(format!("⛶ {fs_text}")).clicked() {
+                            self.fullscreen = !self.fullscreen;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                        }
+
+                        if !self.codec_status.is_complete() {
+                            if ui.button("⚠ FFmpeg").clicked() {
+                                self.show_codec_modal = true;
+                            }
+                        }
+
+                        ui.separator();
+
+                        if let Some(photo) = &mut self.photo {
+                            if ui.button(format!("↻ {}", t.rotate_90)).clicked() {
+                                photo.rotate_90(ctx);
+                                need_sync_inputs = true;
+                                self.status_msg = t.rotate_90.to_string();
+                            }
+                            if ui.button(format!("⇄ {}", t.flip_h)).clicked() {
+                                photo.flip_horizontal(ctx);
+                                self.status_msg = t.flip_h.to_string();
+                            }
+                            if ui.button(format!("📐 {}", t.resize)).clicked() {
+                                self.show_resize_panel = !self.show_resize_panel;
+                                if self.show_resize_panel {
+                                    self.show_crop_panel = false;
+                                    self.drag_start_pos = None;
+                                    self.drag_current_pos = None;
+                                }
+                            }
+                            if ui.button(format!("✂ {}", t.crop)).clicked() {
+                                self.show_crop_panel = !self.show_crop_panel;
+                                if self.show_crop_panel {
+                                    self.show_resize_panel = false;
+                                    self.fit_to_screen = true;
+                                    need_sync_inputs = true;
+                                    self.status_msg = t.crop_mouse_hint.to_string();
+                                } else {
+                                    self.drag_start_pos = None;
+                                    self.drag_current_pos = None;
+                                }
+                            }
+                            if ui.button(format!("💾 {}", t.save)).clicked() {
+                                match photo.save() {
+                                    Ok(_) => self.status_msg = t.save.to_string(),
+                                    Err(e) => self.status_msg = e,
+                                }
+                            }
+                            if ui.button(format!("🖫 {}", t.save_as)).clicked() {
+                                let stem = photo
+                                    .source_path
+                                    .file_stem()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "imagen".to_string());
+
+                                let picked = rfd::FileDialog::new()
+                                    .set_file_name(&format!("{stem}.png"))
+                                    .add_filter("PNG (*.png)", &["png"])
+                                    .add_filter("JPEG (*.jpg, *.jpeg)", &["jpg", "jpeg"])
+                                    .add_filter("WEBP (*.webp)", &["webp"])
+                                    .add_filter("BMP (*.bmp)", &["bmp"])
+                                    .add_filter("GIF (*.gif)", &["gif"])
+                                    .save_file();
+
+                                if let Some(path) = picked {
+                                    let fallback = match path
+                                        .extension()
+                                        .map(|e| e.to_string_lossy().to_lowercase())
+                                        .as_deref()
+                                    {
+                                        Some("jpg") | Some("jpeg") => Some(ImageFormat::Jpeg),
+                                        Some("webp") => Some(ImageFormat::WebP),
+                                        Some("bmp") => Some(ImageFormat::Bmp),
+                                        Some("gif") => Some(ImageFormat::Gif),
+                                        _ => Some(ImageFormat::Png),
+                                    };
+                                    match photo.save_as(&path, fallback) {
+                                        Ok(_) => self.status_msg = format!("{}", path.display()),
+                                        Err(e) => self.status_msg = e,
+                                    }
+                                }
+                            }
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(format!("ℹ {}", t.about)).clicked() {
+                                self.show_about = !self.show_about;
+                            }
+
+                            egui::ComboBox::from_id_salt("lang_selector")
+                                .selected_text(self.config.language.label())
+                                .show_ui(ui, |ui| {
+                                    for lang in Language::all() {
+                                        if ui
+                                            .selectable_label(
+                                                self.config.language == lang,
+                                                lang.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            new_lang_selected = Some(lang);
+                                        }
+                                    }
+                                });
+
+                            let theme_btn_label = if is_dark {
+                                format!("☀ {}", t.theme_light)
+                            } else {
+                                format!("🌙 {}", t.theme_dark)
+                            };
+                            if ui.button(theme_btn_label).clicked() {
+                                new_theme_selected = Some(if is_dark {
+                                    AppTheme::Light
+                                } else {
+                                    AppTheme::Dark
+                                });
+                            }
+
+                            ui.separator();
+                            ui.label(RichText::new(&self.status_msg).color(muted_color));
+                        });
+                    });
+                });
+
+            if let Some(lang) = new_lang_selected {
+                self.set_language(lang, ctx);
+            }
+            if let Some(theme) = new_theme_selected {
+                self.set_theme(theme, ctx);
+            }
+
+            if self.show_resize_panel && self.photo.is_some() {
+                egui::TopBottomPanel::top("resize_bar").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}:", t.resize)).strong());
+                        ui.label(format!("{}:", t.width));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.resize_w_input)
+                                .desired_width(70.0),
+                        );
+                        ui.label(format!("{}:", t.height));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.resize_h_input)
+                                .desired_width(70.0),
+                        );
+                        ui.checkbox(&mut self.resize_keep_aspect, t.keep_aspect);
+
+                        if ui.button(t.apply).clicked() {
+                            if let (Ok(w), Ok(h)) = (
+                                self.resize_w_input.trim().parse::<u32>(),
+                                self.resize_h_input.trim().parse::<u32>(),
+                            ) {
+                                if let Some(photo) = &mut self.photo {
+                                    match photo.resize_image(w, h, self.resize_keep_aspect, ctx) {
+                                        Ok(_) => {
+                                            need_sync_inputs = true;
+                                            need_close_resize = true;
+                                            self.status_msg = format!("{w}x{h} px");
+                                        }
+                                        Err(e) => self.status_msg = e,
+                                    }
+                                }
+                            }
+                        }
+
+                        if ui.button(t.close).clicked() {
+                            need_close_resize = true;
+                        }
+                    });
+                });
+            }
+
+            if self.show_crop_panel && self.photo.is_some() {
+                egui::TopBottomPanel::top("crop_bar").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}:", t.crop))
+                                .strong()
+                                .color(accent_color),
+                        );
+                        ui.label("X:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.crop_x_input).desired_width(60.0),
+                        );
+                        ui.label("Y:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.crop_y_input).desired_width(60.0),
+                        );
+                        ui.label(format!("{}:", t.width));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.crop_w_input).desired_width(70.0),
+                        );
+                        ui.label(format!("{}:", t.height));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.crop_h_input).desired_width(70.0),
+                        );
+
+                        if ui.button(format!("✂ {}", t.apply_crop)).clicked() {
+                            if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                                self.crop_x_input.trim().parse::<u32>(),
+                                self.crop_y_input.trim().parse::<u32>(),
+                                self.crop_w_input.trim().parse::<u32>(),
+                                self.crop_h_input.trim().parse::<u32>(),
+                            ) {
+                                if let Some(photo) = &mut self.photo {
+                                    match photo.crop_image(x, y, w, h, ctx) {
+                                        Ok(_) => {
+                                            need_sync_inputs = true;
+                                            need_close_crop = true;
+                                            self.status_msg = format!("({x},{y}) {w}x{h} px");
+                                        }
+                                        Err(e) => self.status_msg = e,
+                                    }
+                                }
+                            }
+                        }
+
+                        if ui.button(t.cancel).clicked() {
+                            need_close_crop = true;
+                        }
+                    });
+                });
+            }
+
+            if need_close_resize {
+                self.show_resize_panel = false;
+            }
+            if need_close_crop {
+                self.show_crop_panel = false;
+                self.drag_start_pos = None;
+                self.drag_current_pos = None;
+            }
+            if need_sync_inputs {
+                self.sync_edit_inputs_from_photo();
+            }
+
+            egui::SidePanel::left("left_sidebar")
+                .default_width(side_width)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.heading(RichText::new(t.explorer).color(heading_color));
+                    ui.label(
+                        RichText::new(self.current_dir.to_string_lossy())
+                            .small()
+                            .color(muted_color),
+                    );
+                    ui.separator();
+
+                    let mut clicked_parent = false;
+                    let mut clicked_dir: Option<PathBuf> = None;
+                    let mut clicked_file_idx: Option<usize> = None;
+
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        if self.current_dir.parent().is_some() {
+                            if ui
+                                .selectable_label(false, format!("⬆ {}", t.parent_dir))
+                                .clicked()
+                            {
+                                clicked_parent = true;
+                            }
+                        }
+
+                        for d in &self.subdirs {
+                            let label = format!(
+                                "📂 {}",
+                                d.file_name().unwrap_or_default().to_string_lossy()
+                            );
+                            if ui.selectable_label(false, label).clicked() {
+                                clicked_dir = Some(d.clone());
+                            }
+                        }
+
+                        ui.separator();
+
+                        for (idx, entry) in self.files.iter().enumerate() {
+                            let selected = self.selected_index == Some(idx);
+                            let icon = match entry.kind {
+                                MediaKind::Image => "🖼",
+                                MediaKind::Video => "🎬",
+                            };
+                            let resp =
+                                ui.selectable_label(selected, format!("{icon} {}", entry.name));
+                            if resp.clicked() {
+                                clicked_file_idx = Some(idx);
+                            }
+                        }
+                    });
+
+                    if clicked_parent {
+                        if let Some(parent) = self.current_dir.parent() {
+                            self.reload_dir(parent.to_path_buf(), ctx);
+                        }
+                    } else if let Some(d) = clicked_dir {
+                        self.reload_dir(d, ctx);
+                    } else if let Some(idx) = clicked_file_idx {
+                        self.select_index(idx, ctx);
+                    }
+                });
+
+            if self.photo.is_some() {
+                egui::SidePanel::right("right_metadata_sidebar")
+                    .default_width(side_width)
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        if let Some(photo) = &mut self.photo {
+                            ui.heading(RichText::new(t.metadata).color(heading_color));
+                            ui.separator();
+
+                            if ui.button(format!("🧹 {}", t.clear_metadata)).clicked() {
+                                photo.clear_metadata();
+                                self.status_msg = t.clear_metadata.to_string();
+                            }
+
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .max_height(screen_rect.height() * 0.45)
+                                .show(ui, |ui| {
+                                    let keys: Vec<String> = photo.metadata.keys().cloned().collect();
+                                    for k in keys {
+                                        if let Some(v) = photo.metadata.get_mut(&k) {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(&k).strong().color(accent_color),
+                                                );
+                                                ui.text_edit_singleline(v);
+                                            });
+                                        }
+                                    }
+                                });
+
+                            ui.separator();
+                            ui.label(RichText::new(t.add_edit_field).strong());
+                            ui.text_edit_singleline(&mut self.new_meta_key);
+                            ui.text_edit_singleline(&mut self.new_meta_val);
+                            if ui.button(format!("➕ {}", t.save_field)).clicked()
+                                && !self.new_meta_key.trim().is_empty()
+                            {
+                                photo.metadata.insert(
+                                    self.new_meta_key.trim().to_string(),
+                                    self.new_meta_val.trim().to_string(),
+                                );
+                                photo.dirty = true;
+                                self.new_meta_key.clear();
+                                self.new_meta_val.clear();
+                            }
+                        }
+                    });
+            }
+        }
+
+        let mut open_rename_dialog = false;
+        let mut open_delete_dialog = false;
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let avail = ui.available_size();
+
+            if let Some(photo) = &self.photo {
+                if let Some(tex) = &photo.texture {
+                    let native_size = tex.size_vec2();
+                    let use_fit = self.fit_to_screen || self.show_crop_panel;
+                    let draw_size = if use_fit {
+                        fit_aspect_ratio(native_size, avail)
+                    } else {
+                        native_size
+                    };
+
+                    if use_fit {
+                        let panel_rect = ui.available_rect_before_wrap();
+                        let top_left = Pos2::new(
+                            panel_rect.center().x - draw_size.x * 0.5,
+                            panel_rect.center().y - draw_size.y * 0.5,
+                        );
+                        let fitted_rect = Rect::from_min_size(top_left, draw_size);
+
+                        let sense = if self.show_crop_panel {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::click()
+                        };
+                        let (_rect, response) = ui.allocate_exact_size(avail, sense);
+
+                        response.context_menu(|ui| {
+                            if ui
+                                .selectable_label(
+                                    self.fit_to_screen,
+                                    "Ver imagen ajustada a pantalla",
+                                )
+                                .clicked()
+                            {
+                                self.fit_to_screen = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .selectable_label(
+                                    !self.fit_to_screen,
+                                    "Ver imagen tamaño original",
+                                )
+                                .clicked()
+                            {
+                                self.fit_to_screen = false;
+                                self.show_crop_panel = false;
+                                self.drag_start_pos = None;
+                                self.drag_current_pos = None;
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("✏ Renombrar imagen").clicked() {
+                                self.rename_input = photo
+                                    .source_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                open_rename_dialog = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("🗑 Eliminar imagen").clicked() {
+                                open_delete_dialog = true;
+                                ui.close_menu();
+                            }
+                        });
+
+                        ui.painter().add(egui::Shape::image(
+                            tex.id(),
+                            fitted_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        ));
+
+                        if self.show_crop_panel {
+                            let (img_w, img_h) = photo.image.dimensions();
+
+                            if response.drag_started() {
+                                self.drag_start_pos = response.interact_pointer_pos();
+                                self.drag_current_pos = self.drag_start_pos;
+                            }
+                            if response.dragged() {
+                                if let Some(pos) = response.interact_pointer_pos() {
+                                    self.drag_current_pos = Some(pos);
+                                    if let Some(start) = self.drag_start_pos {
+                                        let sel_rect = Rect::from_two_pos(start, pos);
+                                        self.update_crop_inputs_from_rect(
+                                            sel_rect,
+                                            fitted_rect,
+                                            img_w,
+                                            img_h,
+                                        );
+                                    }
+                                }
+                            }
+                            if response.drag_stopped() {
+                                if let (Some(start), Some(end)) =
+                                    (self.drag_start_pos, self.drag_current_pos)
+                                {
+                                    let sel_rect = Rect::from_two_pos(start, end);
+                                    self.update_crop_inputs_from_rect(
+                                        sel_rect,
+                                        fitted_rect,
+                                        img_w,
+                                        img_h,
+                                    );
+                                }
+                            }
+
+                            let active_rect = if let (Some(a), Some(b)) =
+                                (self.drag_start_pos, self.drag_current_pos)
+                            {
+                                Rect::from_two_pos(a, b).intersect(fitted_rect)
+                            } else if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                                self.crop_x_input.trim().parse::<f32>(),
+                                self.crop_y_input.trim().parse::<f32>(),
+                                self.crop_w_input.trim().parse::<f32>(),
+                                self.crop_h_input.trim().parse::<f32>(),
+                            ) && img_w > 0
+                                && img_h > 0
+                            {
+                                let rx =
+                                    fitted_rect.min.x + (x / img_w as f32) * fitted_rect.width();
+                                let ry =
+                                    fitted_rect.min.y + (y / img_h as f32) * fitted_rect.height();
+                                let rw = (w / img_w as f32) * fitted_rect.width();
+                                let rh = (h / img_h as f32) * fitted_rect.height();
+                                Rect::from_min_size(Pos2::new(rx, ry), Vec2::new(rw, rh))
+                                    .intersect(fitted_rect)
+                            } else {
+                                fitted_rect
+                            };
+
+                            if active_rect.width() > 2.0 && active_rect.height() > 2.0 {
+                                let dim_color = Color32::from_rgba_unmultiplied(0, 0, 0, 125);
+                                let top_band = Rect::from_min_max(
+                                    fitted_rect.min,
+                                    Pos2::new(fitted_rect.max.x, active_rect.min.y),
+                                );
+                                let bot_band = Rect::from_min_max(
+                                    Pos2::new(fitted_rect.min.x, active_rect.max.y),
+                                    fitted_rect.max,
+                                );
+                                let left_band = Rect::from_min_max(
+                                    Pos2::new(fitted_rect.min.x, active_rect.min.y),
+                                    Pos2::new(active_rect.min.x, active_rect.max.y),
+                                );
+                                let right_band = Rect::from_min_max(
+                                    Pos2::new(active_rect.max.x, active_rect.min.y),
+                                    Pos2::new(fitted_rect.max.x, active_rect.max.y),
+                                );
+
+                                for band in [top_band, bot_band, left_band, right_band] {
+                                    if band.width() > 0.5 && band.height() > 0.5 {
+                                        ui.painter().rect_filled(band, Rounding::ZERO, dim_color);
+                                    }
+                                }
+
+                                ui.painter().rect_stroke(
+                                    active_rect,
+                                    Rounding::ZERO,
+                                    Stroke::new(2.0_f32, accent_color),
+                                );
+                            }
+                        }
+                    } else {
+                        egui::ScrollArea::both().show(ui, |ui| {
+                            let (rect, response) = ui.allocate_exact_size(
+                                Vec2::new(
+                                    draw_size.x.max(avail.x),
+                                    draw_size.y.max(avail.y),
+                                ),
+                                Sense::click(),
+                            );
+                            response.context_menu(|ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.fit_to_screen,
+                                        "Ver imagen ajustada a pantalla",
+                                    )
+                                    .clicked()
+                                {
+                                    self.fit_to_screen = true;
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .selectable_label(
+                                        !self.fit_to_screen,
+                                        "Ver imagen tamaño original",
+                                    )
+                                    .clicked()
+                                {
+                                    self.fit_to_screen = false;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("✏ Renombrar imagen").clicked() {
+                                    self.rename_input = photo
+                                        .source_path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    open_rename_dialog = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("🗑 Eliminar imagen").clicked() {
+                                    open_delete_dialog = true;
+                                    ui.close_menu();
+                                }
+                            });
+
+                            let img_top_left = Pos2::new(
+                                rect.min.x + (rect.width() - draw_size.x).max(0.0) * 0.5,
+                                rect.min.y + (rect.height() - draw_size.y).max(0.0) * 0.5,
+                            );
+                            let img_rect = Rect::from_min_size(img_top_left, draw_size);
+                            ui.painter().add(egui::Shape::image(
+                                tex.id(),
+                                img_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            ));
+                        });
+                    }
+                }
+            } else if let Some(video) = &mut self.video {
+                let controls_h = if self.fullscreen { 0.0 } else { 82.0 };
+                let view_size = Vec2::new(avail.x, (avail.y - controls_h).max(80.0));
+
+                if let Some(tex) = &video.texture {
+                    let fitted = fit_aspect_ratio(tex.size_vec2(), view_size);
+                    ui.allocate_ui_with_layout(
+                        view_size,
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            ui.add(egui::Image::new(tex).fit_to_exact_size(fitted));
+                        },
+                    );
+                } else {
+                    ui.allocate_ui(view_size, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(&video.status_detail).color(muted_color));
+                                if !self.codec_status.is_complete() {
+                                    ui.add_space(8.0);
+                                    if ui.button("⚙ Instalar códecs FFmpeg").clicked() {
+                                        self.show_codec_modal = true;
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+
+                if !self.fullscreen {
+                    ui.separator();
+                    render_video_controls(
+                        ui,
+                        video,
+                        &mut self.timeline_ratio,
+                        &mut self.fullscreen,
+                        ctx,
+                        self.config.language,
+                        track_bg,
+                        accent_color,
+                    );
+                }
+            } else {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new(t.select_folder_hint).color(muted_color));
+                });
+            }
+        });
+
+        if open_rename_dialog {
+            self.show_rename_modal = true;
+        }
+        if open_delete_dialog {
+            self.show_delete_confirm = true;
+        }
+
+        // Modal para renombrar imagen
+        if self.show_rename_modal && self.photo.is_some() {
+            let mut confirm_rename = false;
+            let mut cancel_rename = false;
+
+            egui::Window::new("✏ Renombrar imagen")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(420.0, 150.0))
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("Nuevo nombre del archivo:").color(heading_color));
+                    ui.add_space(6.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.rename_input)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        confirm_rename = true;
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button(t.apply).clicked() {
+                            confirm_rename = true;
+                        }
+                        if ui.button(t.cancel).clicked() {
+                            cancel_rename = true;
+                        }
+                    });
+                });
+
+            if confirm_rename {
+                let candidate = self.rename_input.clone();
+                match self.rename_current_photo(&candidate, ctx) {
+                    Ok(_) => self.show_rename_modal = false,
+                    Err(e) => self.status_msg = e,
+                }
+            }
+            if cancel_rename {
+                self.show_rename_modal = false;
+            }
+        }
+
+        // Popup de verificación para eliminar imagen
+        if self.show_delete_confirm {
+            if let Some(photo) = &self.photo {
+                let file_label = photo
+                    .source_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| photo.source_path.to_string_lossy().into_owned());
+
+                let mut do_delete = false;
+                let mut cancel_delete = false;
+
+                egui::Window::new("⚠ Confirmar eliminación")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .fixed_size(Vec2::new(440.0, 165.0))
+                    .show(ctx, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "¿Está seguro que quiere borrar el archivo {file_label}?"
+                            ))
+                            .strong()
+                            .color(heading_color),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Esta acción eliminará el archivo permanentemente del disco.")
+                                .small()
+                                .color(muted_color),
+                        );
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("🗑 Sí, eliminar").clicked() {
+                                do_delete = true;
+                            }
+                            if ui.button(t.cancel).clicked() {
+                                cancel_delete = true;
+                            }
+                        });
+                    });
+
+                if do_delete {
+                    if let Err(e) = self.delete_current_photo(ctx) {
+                        self.status_msg = e;
+                    }
+                    self.show_delete_confirm = false;
+                }
+                if cancel_delete {
+                    self.show_delete_confirm = false;
+                }
+            } else {
+                self.show_delete_confirm = false;
+            }
+        }
+
+        // Modal de detección e instalación de códecs multimedia
+        if self.show_codec_modal {
+            let mut close_modal = false;
+            let mut recheck_now = false;
+            let missing_list = self.codec_status.missing_items().join(", ");
+
+            egui::Window::new("🎬 Códecs multimedia requeridos (FFmpeg)")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(500.0, 270.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("Para reproducir videos y audio sincronizado en MRSee, necesitas tener instalados los componentes de FFmpeg:")
+                            .color(heading_color),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Faltantes detectados: {missing_list}"))
+                            .strong()
+                            .color(accent_color),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Las funciones de visualización y edición de imágenes funcionan normalmente sin estos códecs.")
+                            .small()
+                            .color(muted_color),
+                    );
+
+                    if let Some(msg) = &self.codec_feedback {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(msg).small().color(accent_color));
+                    }
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("⬇ Instalar códecs ahora").clicked() {
+                            match codecs::launch_codec_installer() {
+                                Ok(_) => {
+                                    self.codec_feedback = Some(
+                                        "Instalador abierto. Cuando termine la instalación en la terminal, presiona 'Volver a comprobar'."
+                                            .to_string(),
+                                    );
+                                }
+                                Err(e) => {
+                                    self.codec_feedback = Some(e);
+                                }
+                            }
+                        }
+
+                        if ui.button("🔄 Volver a comprobar").clicked() {
+                            recheck_now = true;
+                        }
+
+                        if ui.button("Continuar sin video").clicked() {
+                            close_modal = true;
+                        }
+                    });
+                });
+
+            if recheck_now {
+                self.codec_status = codecs::check_codecs();
+                if self.codec_status.is_complete() {
+                    self.show_codec_modal = false;
+                    self.codec_feedback = None;
+                    if let Some(idx) = self.selected_index {
+                        self.select_index(idx, ctx);
+                    }
+                } else {
+                    self.codec_feedback = Some(format!(
+                        "Aún faltan: {}",
+                        self.codec_status.missing_items().join(", ")
+                    ));
+                }
+            }
+            if close_modal {
+                self.show_codec_modal = false;
+            }
+        }
+
+        if self.show_about {
+            let mut close_about = false;
+            egui::Window::new(format!("ℹ {}", t.about_title))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(540.0, 380.0))
+                .show(ctx, |ui| {
+                    ui.heading(RichText::new("MRSee").color(heading_color));
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(270.0)
+                        .show(ui, |ui| {
+                            ui.label(t.about_body);
+                        });
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t.close).clicked() {
+                            close_about = true;
+                        }
+                    });
+                });
+            if close_about {
+                self.show_about = false;
+            }
+        }
+    }
+}
+
+fn install_cjk_font(ctx: &egui::Context) {
+    let candidates: &[&str] = &[
+        // Linux (Noto CJK, WenQuanYi, Droid)
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        // Windows
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyh.ttf",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+    ];
+
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk_fallback".to_owned(),
+                FontData::from_owned(bytes).into(),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("cjk_fallback".to_owned());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push("cjk_fallback".to_owned());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
+fn render_video_controls(
+    ui: &mut egui::Ui,
+    video: &mut VideoSession,
+    timeline_ratio: &mut f64,
+    fullscreen: &mut bool,
+    ctx: &egui::Context,
+    lang: Language,
+    track_bg: Color32,
+    accent_color: Color32,
+) {
+    let t = tr(lang);
+
+    ui.horizontal(|ui| {
+        let play_label = if video.playing {
+            format!("⏸ {}", t.pause)
+        } else {
+            format!("▶ {}", t.play)
+        };
+        if ui.button(play_label).clicked() {
+            let next_play = !video.playing;
+            video.set_playing(next_play, ctx);
+        }
+
+        let loop_label = if video.looping {
+            format!("🔁 {}", t.loop_on)
+        } else {
+            format!("🔁 {}", t.loop_off)
+        };
+        if ui.button(loop_label).clicked() {
+            video.set_looping(!video.looping, ctx);
+        }
+
+        ui.label(format!("{}:", t.speed));
+        for spd in [0.5_f64, 1.0, 1.5, 2.0] {
+            let active = (video.speed - spd).abs() < 0.01;
+            if ui.selectable_label(active, format!("{spd:.1}x")).clicked() {
+                video.set_speed(spd, ctx);
+            }
+        }
+
+        if ui.button(format!("⛶ {}", t.fullscreen)).clicked() {
+            *fullscreen = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+
+        if video.duration_secs > 0.0 {
+            ui.label(format!(
+                "{:.1}s / {:.1}s",
+                video.position_secs, video.duration_secs
+            ));
+        } else {
+            ui.label(format!("{}: {:.1}s", t.position, video.position_secs));
+        }
+    });
+
+    let bar_width = ui.available_width().max(120.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(bar_width, 18.0), Sense::click_and_drag());
+    if response.clicked() || response.dragged() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+            *timeline_ratio = ratio;
+            video.seek_ratio(ratio, ctx);
+        }
+    }
+
+    let progress = (*timeline_ratio).clamp(0.0, 1.0) as f32;
+
+    ui.painter()
+        .rect_filled(rect, Rounding::same(4.0), track_bg);
+    let mut fill_rect = rect;
+    fill_rect.set_width(rect.width() * progress);
+    ui.painter()
+        .rect_filled(fill_rect, Rounding::same(4.0), accent_color);
+}
+
+fn fit_aspect_ratio(img_size: Vec2, box_size: Vec2) -> Vec2 {
+    if img_size.x <= 0.0 || img_size.y <= 0.0 || box_size.x <= 0.0 || box_size.y <= 0.0 {
+        return Vec2::new(100.0, 100.0);
+    }
+    let scale = (box_size.x / img_size.x)
+        .min(box_size.y / img_size.y)
+        .max(0.05);
+    Vec2::new(img_size.x * scale, img_size.y * scale)
+}
+
+fn apply_theme(ctx: &egui::Context, theme: AppTheme) {
+    match theme {
+        AppTheme::Dark => {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = Color32::from_rgb(15, 23, 42);
+            visuals.window_fill = Color32::from_rgb(15, 23, 42);
+            visuals.extreme_bg_color = Color32::from_rgb(9, 13, 22);
+            visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(24, 34, 54);
+            visuals.widgets.noninteractive.fg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(226, 232, 240));
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
+            visuals.widgets.inactive.fg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(241, 245, 249));
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(51, 65, 85);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(2, 132, 199);
+            visuals.selection.bg_fill = Color32::from_rgb(3, 105, 161);
+            visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(125, 211, 252));
+            ctx.set_visuals(visuals);
+        }
+        AppTheme::Light => {
+            let mut visuals = egui::Visuals::light();
+            visuals.panel_fill = Color32::from_rgb(241, 245, 249);
+            visuals.window_fill = Color32::from_rgb(248, 250, 252);
+            visuals.extreme_bg_color = Color32::from_rgb(255, 255, 255);
+            visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(226, 232, 240);
+            visuals.widgets.noninteractive.fg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(15, 23, 42));
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(255, 255, 255);
+            visuals.widgets.inactive.fg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(15, 23, 42));
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(203, 213, 225);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(2, 132, 199);
+            visuals.selection.bg_fill = Color32::from_rgb(186, 230, 253);
+            visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(2, 132, 199));
+            ctx.set_visuals(visuals);
+        }
+    }
+}
