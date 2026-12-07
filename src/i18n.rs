@@ -7,6 +7,19 @@ pub struct Texts {
     pub theme_dark: &'static str,
     pub theme_light: &'static str,
     pub about: &'static str,
+    pub updates: &'static str,
+    pub watch_updates: &'static str,
+    pub check_now: &'static str,
+    pub checking_updates: &'static str,
+    pub up_to_date: &'static str,
+    pub new_version_available: &'static str,
+    pub download_and_install: &'static str,
+    pub downloading_update: &'static str,
+    pub restart_required_msg: &'static str,
+    pub restart_now: &'static str,
+    pub saved_zip_at: &'static str,
+    pub open_folder: &'static str,
+    pub open_releases_page: &'static str,
     pub rotate_90: &'static str,
     pub flip_h: &'static str,
     pub resize: &'static str,
@@ -33,6 +46,10 @@ pub struct Texts {
     pub loop_off: &'static str,
     pub speed: &'static str,
     pub position: &'static str,
+    pub audio_loading: &'static str,
+    pub viz_both: &'static str,
+    pub viz_spectrum: &'static str,
+    pub viz_candles: &'static str,
     pub no_media: &'static str,
     pub select_folder_hint: &'static str,
     pub private_mode: &'static str,
@@ -49,6 +66,19 @@ pub fn tr(lang: Language) -> Texts {
             theme_dark: "Oscuro",
             theme_light: "Claro",
             about: "Acerca de",
+            updates: "Actualizaciones",
+            watch_updates: "Estar pendiente de nuevas actualizaciones",
+            check_now: "Comprobar ahora",
+            checking_updates: "Buscando actualizaciones en GitHub...",
+            up_to_date: "Ya tienes la última versión instalada.",
+            new_version_available: "Nueva versión disponible",
+            download_and_install: "Descargar e instalar actualización",
+            downloading_update: "Descargando y aplicando actualización...",
+            restart_required_msg: "Actualización aplicada. Debes reiniciar MRSee para validar la nueva versión.",
+            restart_now: "Reiniciar ahora",
+            saved_zip_at: "Paquete guardado en:",
+            open_folder: "Abrir carpeta",
+            open_releases_page: "Ver en GitHub Releases",
             rotate_90: "Girar 90°",
             flip_h: "Espejo",
             resize: "Redimensionar",
@@ -75,16 +105,20 @@ pub fn tr(lang: Language) -> Texts {
             loop_off: "Bucle: OFF",
             speed: "Velocidad",
             position: "Posición",
-            no_media: "Carpeta sin fotos ni videos",
-            select_folder_hint: "Selecciona una carpeta con fotos o videos",
+            audio_loading: "Cargando audio en RAM...",
+            viz_both: "Ambos",
+            viz_spectrum: "Espectro",
+            viz_candles: "Velas",
+            no_media: "Carpeta sin fotos, videos ni audios",
+            select_folder_hint: "Selecciona una carpeta con fotos, videos o audios",
             private_mode: "Modo privado activo (sin temporales)",
             about_title: "Acerca de MRSee",
-            about_body: "MRSee (Media RAM See) es un visor y editor ligero de fotos y videos escrito en Rust con egui.\n\n\
-• Privacidad y memoria: procesa imágenes y decodifica cuadros de video en memoria RAM sin generar archivos temporales en disco.\n\
-• Edición de fotos: rotación de 90°, espejo horizontal, redimensionado con o sin proporción, recorte interactivo arrastrando con el ratón y guardado/conversión de formato (PNG, JPG, WEBP, BMP, GIF).\n\
+            about_body: "MRSee (Media RAM See) es un visor, reproductor y editor multimedia ligero de fotos, videos y audio escrito en Rust con egui.\n\n\
+• Privacidad y memoria: procesa imágenes, decodifica cuadros de video y analiza muestras de audio en memoria RAM sin crear archivos temporales en disco.\n\
+• Edición de fotos y gestión: rotación de 90°, espejo horizontal, redimensionado con o sin proporción, recorte interactivo arrastrando con el ratón, guardado y conversión de formato (PNG, JPG, WEBP, BMP, GIF), además de renombrar y eliminar archivos desde el menú contextual.\n\
 • Metadatos: inspección, edición de campos y limpieza rápida de metadatos.\n\
-• Reproducción de video: vista previa embebida con audio sincronizado, control de velocidad (0.5x a 2.0x), bucle, línea de tiempo y pantalla completa.\n\
-• Configuración persistente: guarda automáticamente tu idioma y tema (Oscuro o Claro).\n\
+• Reproducción de video y audio: vista previa embebida con audio sincronizado, control de volumen (0% a 150%), velocidad de video (0.5x a 2.0x), bucle, línea de tiempo interactiva, visualizador de audio con espectro, velas y modo dual, y pantalla completa (F11 / Esc / Espacio).\n\
+• Configuración persistente: guarda automáticamente tu idioma (Español, English, Português, Français, Deutsch, 中文) y tema (Oscuro o Claro).\n\
 • Sistemas operativos compatibles: Linux, Windows y macOS.\n\n\
 Autor: Pablo Otero — Diciembre 2026\n\
 Licencia: Gratuita / Open Source",
@@ -96,6 +130,19 @@ Licencia: Gratuita / Open Source",
             theme_dark: "Dark",
             theme_light: "Light",
             about: "About",
+            updates: "Updates",
+            watch_updates: "Watch for new updates",
+            check_now: "Check now",
+            checking_updates: "Checking GitHub Releases for updates...",
+            up_to_date: "You already have the latest version installed.",
+            new_version_available: "New version available",
+            download_and_install: "Download and install update",
+            downloading_update: "Downloading and applying update...",
+            restart_required_msg: "Update applied. You must restart MRSee to validate the new version.",
+            restart_now: "Restart now",
+            saved_zip_at: "Archive saved at:",
+            open_folder: "Open folder",
+            open_releases_page: "Open GitHub Releases",
             rotate_90: "Rotate 90°",
             flip_h: "Flip",
             resize: "Resize",
@@ -122,16 +169,20 @@ Licencia: Gratuita / Open Source",
             loop_off: "Loop: OFF",
             speed: "Speed",
             position: "Position",
-            no_media: "Folder has no photos or videos",
-            select_folder_hint: "Select a folder with photos or videos",
+            audio_loading: "Loading audio into RAM...",
+            viz_both: "Both",
+            viz_spectrum: "Spectrum",
+            viz_candles: "Candles",
+            no_media: "Folder has no photos, videos, or audio",
+            select_folder_hint: "Select a folder with photos, videos, or audio",
             private_mode: "Private mode active (no temp files)",
             about_title: "About MRSee",
-            about_body: "MRSee (Media RAM See) is a lightweight photo and video viewer and editor built in Rust with egui.\n\n\
-• Privacy & memory: processes images and decodes video frames in RAM without creating temporary files on disk.\n\
-• Photo editing: 90° rotation, horizontal flip, resizing with or without aspect ratio, interactive mouse-drag cropping, and format saving/conversion (PNG, JPG, WEBP, BMP, GIF).\n\
+            about_body: "MRSee (Media RAM See) is a lightweight photo, video, and audio viewer, player, and editor built in Rust with egui.\n\n\
+• Privacy & memory: processes images, decodes video frames, and analyzes audio samples in RAM without creating temporary files on disk.\n\
+• Photo editing & file actions: 90° rotation, horizontal flip, resizing with or without aspect ratio, interactive mouse-drag cropping, format saving/conversion (PNG, JPG, WEBP, BMP, GIF), plus context-menu rename and delete.\n\
 • Metadata: inspect, edit fields, and quickly clear metadata.\n\
-• Video playback: embedded preview with synchronized audio, speed control (0.5x to 2.0x), loop, timeline seeking, and fullscreen.\n\
-• Persistent settings: automatically saves your language and theme (Dark or Light).\n\
+• Video & audio playback: embedded preview with synchronized audio, volume control (0% to 150%), video speed control (0.5x to 2.0x), loop, timeline seeking, audio visualizers (spectrum, candles, and both), and fullscreen (F11 / Esc / Space).\n\
+• Persistent settings: automatically saves your language (Español, English, Português, Français, Deutsch, 中文) and theme (Dark or Light).\n\
 • Supported operating systems: Linux, Windows, and macOS.\n\n\
 Author: Pablo Otero — December 2026\n\
 License: Free / Open Source",
@@ -143,6 +194,19 @@ License: Free / Open Source",
             theme_dark: "Escuro",
             theme_light: "Claro",
             about: "Sobre",
+            updates: "Atualizações",
+            watch_updates: "Ficar atento a novas atualizações",
+            check_now: "Verificar agora",
+            checking_updates: "Verificando atualizações no GitHub...",
+            up_to_date: "Você já possui a versão mais recente instalada.",
+            new_version_available: "Nova versão disponível",
+            download_and_install: "Baixar e instalar atualização",
+            downloading_update: "Baixando e aplicando atualização...",
+            restart_required_msg: "Atualização aplicada. Reinicie o MRSee para validar a nova versão.",
+            restart_now: "Reiniciar agora",
+            saved_zip_at: "Pacote salvo em:",
+            open_folder: "Abrir pasta",
+            open_releases_page: "Ver no GitHub Releases",
             rotate_90: "Girar 90°",
             flip_h: "Espelho",
             resize: "Redimensionar",
@@ -169,15 +233,19 @@ License: Free / Open Source",
             loop_off: "Loop: DESLIGADO",
             speed: "Velocidade",
             position: "Posição",
-            no_media: "Pasta sem fotos ou vídeos",
-            select_folder_hint: "Selecione uma pasta com fotos ou vídeos",
+            audio_loading: "Carregando áudio na RAM...",
+            viz_both: "Ambos",
+            viz_spectrum: "Espectro",
+            viz_candles: "Velas",
+            no_media: "Pasta sem fotos, vídeos ou áudios",
+            select_folder_hint: "Selecione uma pasta com fotos, vídeos ou áudios",
             private_mode: "Modo privado ativo (sem arquivos temporários)",
             about_title: "Sobre o MRSee",
-            about_body: "MRSee (Media RAM See) é um visualizador e editor leve de fotos e vídeos feito em Rust com egui.\n\n\
-• Privacidade e memória: processa imagens e decodifica quadros na memória RAM sem criar arquivos temporários.\n\
-• Edição de fotos: girar 90°, espelho horizontal, redimensionar, corte interativo com o mouse e conversão de formato (PNG, JPG, WEBP, BMP, GIF).\n\
+            about_body: "MRSee (Media RAM See) é um visualizador, reprodutor e editor leve de fotos, vídeos e áudio feito em Rust com egui.\n\n\
+• Privacidade e memória: processa imagens, decodifica quadros e analisa amostras de áudio na memória RAM sem criar arquivos temporários.\n\
+• Edição de fotos e arquivos: girar 90°, espelho horizontal, redimensionar, corte interativo com o mouse, conversão de formato (PNG, JPG, WEBP, BMP, GIF), além de renomear e excluir pelo menu de contexto.\n\
 • Metadados: visualização, edição e limpeza rápida de metadados.\n\
-• Reprodução de vídeo: reprodução embutida com áudio, controle de velocidade (0.5x a 2.0x), loop e tela cheia.\n\
+• Reprodução de vídeo e áudio: reprodução embutida com áudio sincronizado, controle de volume (0% a 150%), velocidade (0.5x a 2.0x), loop, linha do tempo, visualizadores de espectro e velas, e tela cheia (F11 / Esc / Espaço).\n\
 • Preferências salvas: idioma e tema (Escuro ou Claro) salvos automaticamente.\n\
 • Sistemas operacionais compatíveis: Linux, Windows e macOS.\n\n\
 Autor: Pablo Otero — Dezembro 2026\n\
@@ -190,6 +258,19 @@ Licença: Gratuita / Open Source",
             theme_dark: "Sombre",
             theme_light: "Clair",
             about: "À propos",
+            updates: "Mises à jour",
+            watch_updates: "Surveiller les nouvelles mises à jour",
+            check_now: "Vérifier maintenant",
+            checking_updates: "Recherche de mises à jour sur GitHub...",
+            up_to_date: "Vous disposez déjà de la dernière version.",
+            new_version_available: "Nouvelle version disponible",
+            download_and_install: "Télécharger et installer la mise à jour",
+            downloading_update: "Téléchargement et application de la mise à jour...",
+            restart_required_msg: "Mise à jour appliquée. Redémarrez MRSee pour valider la nouvelle version.",
+            restart_now: "Redémarrer maintenant",
+            saved_zip_at: "Archive enregistrée dans :",
+            open_folder: "Ouvrir le dossier",
+            open_releases_page: "Voir sur GitHub Releases",
             rotate_90: "Pivoter 90°",
             flip_h: "Miroir",
             resize: "Redimensionner",
@@ -216,15 +297,19 @@ Licença: Gratuita / Open Source",
             loop_off: "Boucle : DÉSACTIVÉE",
             speed: "Vitesse",
             position: "Position",
-            no_media: "Dossier sans photos ni vidéos",
-            select_folder_hint: "Sélectionnez un dossier contenant des photos ou des vidéos",
+            audio_loading: "Chargement de l'audio en RAM...",
+            viz_both: "Les deux",
+            viz_spectrum: "Spectre",
+            viz_candles: "Bougies",
+            no_media: "Dossier sans photos, vidéos ni audios",
+            select_folder_hint: "Sélectionnez un dossier contenant des photos, vidéos ou audios",
             private_mode: "Mode privé actif (sans fichiers temporaires)",
             about_title: "À propos de MRSee",
-            about_body: "MRSee (Media RAM See) est une visionneuse et un éditeur léger de photos et vidéos écrit en Rust avec egui.\n\n\
-• Confidentialité et mémoire : traite les images et décode les trames vidéo en RAM sans fichiers temporaires.\n\
-• Édition photo : rotation 90°, miroir horizontal, redimensionnement, rognage interactif à la souris et conversion de format (PNG, JPG, WEBP, BMP, GIF).\n\
+            about_body: "MRSee (Media RAM See) est une visionneuse, un lecteur et un éditeur léger de photos, vidéos et audio écrit en Rust avec egui.\n\n\
+• Confidentialité et mémoire : traite les images, décode les trames vidéo et analyse l'audio en RAM sans fichiers temporaires.\n\
+• Édition photo et fichiers : rotation 90°, miroir horizontal, redimensionnement, rognage interactif à la souris, conversion de format (PNG, JPG, WEBP, BMP, GIF), ainsi que renommage et suppression via le menu contextuel.\n\
 • Métadonnées : consultation, modification et nettoyage rapide des métadonnées.\n\
-• Lecture vidéo : lecture intégrée avec audio, vitesse (0.5x à 2.0x), boucle et plein écran.\n\
+• Lecture vidéo et audio : lecture intégrée avec audio synchronisé, volume (0 % à 150 %), vitesse (0.5x à 2.0x), boucle, barre de progression, visualisateurs spectre et bougies, et plein écran (F11 / Échap / Espace).\n\
 • Paramètres enregistrés : conserve automatiquement la langue et le thème (Sombre ou Clair).\n\
 • Systèmes d'exploitation compatibles : Linux, Windows et macOS.\n\n\
 Auteur : Pablo Otero — Décembre 2026\n\
@@ -237,6 +322,19 @@ Licence : Gratuite / Open Source",
             theme_dark: "Dunkel",
             theme_light: "Hell",
             about: "Über",
+            updates: "Updates",
+            watch_updates: "Auf neue Updates achten",
+            check_now: "Jetzt prüfen",
+            checking_updates: "Suche nach Updates auf GitHub...",
+            up_to_date: "Die aktuelle Version ist bereits installiert.",
+            new_version_available: "Neue Version verfügbar",
+            download_and_install: "Update herunterladen und installieren",
+            downloading_update: "Update wird heruntergeladen und angewendet...",
+            restart_required_msg: "Update angewendet. Starte MRSee neu, um die neue Version zu übernehmen.",
+            restart_now: "Jetzt neu starten",
+            saved_zip_at: "Archiv gespeichert unter:",
+            open_folder: "Ordner öffnen",
+            open_releases_page: "Auf GitHub Releases öffnen",
             rotate_90: "90° drehen",
             flip_h: "Spiegeln",
             resize: "Skalieren",
@@ -263,15 +361,19 @@ Licence : Gratuite / Open Source",
             loop_off: "Schleife: AUS",
             speed: "Geschwindigkeit",
             position: "Position",
-            no_media: "Ordner ohne Fotos oder Videos",
-            select_folder_hint: "Wähle einen Ordner mit Fotos oder Videos aus",
+            audio_loading: "Audio wird in den RAM geladen...",
+            viz_both: "Beides",
+            viz_spectrum: "Spektrum",
+            viz_candles: "Kerzen",
+            no_media: "Ordner ohne Fotos, Videos oder Audios",
+            select_folder_hint: "Wähle einen Ordner mit Fotos, Videos oder Audios aus",
             private_mode: "Privatmodus aktiv (keine temporären Dateien)",
             about_title: "Über MRSee",
-            about_body: "MRSee (Media RAM See) ist ein schneller, schlanker Foto- und Video-Viewer in Rust mit egui.\n\n\
-• Datenschutz & RAM: Verarbeitet Bilder und dekodiert Videobilder im Arbeitsspeicher ohne temporäre Dateien.\n\
-• Fotobearbeitung: 90°-Drehung, horizontales Spiegeln, Skalieren, interaktives Zuschneiden mit der Maus sowie Formatkonvertierung (PNG, JPG, WEBP, BMP, GIF).\n\
+            about_body: "MRSee (Media RAM See) ist ein schneller, schlanker Foto-, Video- und Audio-Viewer, Player und Editor in Rust mit egui.\n\n\
+• Datenschutz & RAM: Verarbeitet Bilder, dekodiert Videobilder und analysiert Audio im Arbeitsspeicher ohne temporäre Dateien.\n\
+• Fotobearbeitung & Dateien: 90°-Drehung, horizontales Spiegeln, Skalieren, interaktives Zuschneiden mit der Maus, Formatkonvertierung (PNG, JPG, WEBP, BMP, GIF) sowie Umbenennen und Löschen über das Kontextmenü.\n\
 • Metadaten: Anzeigen, Bearbeiten und schnelles Entfernen von Metadaten.\n\
-• Videowiedergabe: Eingebettete Wiedergabe mit Audio, Geschwindigkeit (0.5x bis 2.0x), Schleife und Vollbild.\n\
+• Video- & Audiowiedergabe: Eingebettete Wiedergabe mit synchronisiertem Audio, Lautstärke (0 % bis 150 %), Geschwindigkeit (0.5x bis 2.0x), Schleife, Zeitleiste, Spektrum- und Kerzen-Visualisierung sowie Vollbild (F11 / Esc / Leertaste).\n\
 • Gespeicherte Einstellungen: Merkt sich automatisch Sprache und Design (Dunkel oder Hell).\n\
 • Unterstützte Betriebssysteme: Linux, Windows und macOS.\n\n\
 Autor: Pablo Otero — Dezember 2026\n\
@@ -284,6 +386,19 @@ Lizenz: Kostenlos / Open Source",
             theme_dark: "深色",
             theme_light: "浅色",
             about: "关于",
+            updates: "更新",
+            watch_updates: "关注新版本更新",
+            check_now: "立即检查",
+            checking_updates: "正在 GitHub 检查更新...",
+            up_to_date: "您使用的已是最新版本。",
+            new_version_available: "发现新版本",
+            download_and_install: "下载并安装更新",
+            downloading_update: "正在下载并应用更新...",
+            restart_required_msg: "更新已应用。请重启 MRSee 以使新版本生效。",
+            restart_now: "立即重启",
+            saved_zip_at: "压缩包已保存至：",
+            open_folder: "打开文件夹",
+            open_releases_page: "前往 GitHub Releases",
             rotate_90: "旋转 90°",
             flip_h: "水平镜像",
             resize: "调整大小",
@@ -310,15 +425,19 @@ Lizenz: Kostenlos / Open Source",
             loop_off: "循环：关",
             speed: "速度",
             position: "位置",
-            no_media: "文件夹中没有照片或视频",
-            select_folder_hint: "请选择包含照片或视频的文件夹",
+            audio_loading: "正在将音频加载到内存...",
+            viz_both: "两者",
+            viz_spectrum: "频谱",
+            viz_candles: "K线律动",
+            no_media: "文件夹中没有照片、视频或音频",
+            select_folder_hint: "请选择包含照片、视频或音频的文件夹",
             private_mode: "隐私模式已启用（无临时文件）",
             about_title: "关于 MRSee",
-            about_body: "MRSee（Media RAM See）是一款使用 Rust 和 egui 构建的轻量级图片与视频查看器。\n\n\
-• 隐私与内存：在内存中处理图像并解码视频帧，不产生临时文件。\n\
-• 图片编辑：支持 90° 旋转、水平镜像、调整尺寸、鼠标拖拽裁剪以及格式转换保存（PNG、JPG、WEBP、BMP、GIF）。\n\
+            about_body: "MRSee（Media RAM See）是一款使用 Rust 和 egui 构建的轻量级图片、视频与音频查看器、播放器和编辑器。\n\n\
+• 隐私与内存：在内存中处理图像、解码视频帧并分析音频采样，不产生临时文件。\n\
+• 图片编辑与文件操作：支持 90° 旋转、水平镜像、调整尺寸、鼠标拖拽裁剪、格式转换保存（PNG、JPG、WEBP、BMP、GIF），以及右键菜单重命名和删除。\n\
 • 元数据：支持查看、编辑字段和快速清除元数据。\n\
-• 视频播放：支持内置画面播放与同步音频、倍速控制（0.5x 至 2.0x）、循环播放和全屏。\n\
+• 视频与音频播放：支持内置播放与同步音频、音量调节（0% 至 150%）、倍速控制（0.5x 至 2.0x）、循环播放、进度定位、频谱与K线律动可视化以及全屏（F11 / Esc / 空格）。\n\
 • 自动保存设置：自动记住您选择的语言和深色/浅色主题。\n\
 • 支持的操作系统：Linux、Windows 和 macOS。\n\n\
 作者：Pablo Otero — 2026年12月\n\

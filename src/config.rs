@@ -3,6 +3,10 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum AppTheme {
     Dark,
@@ -47,6 +51,8 @@ impl Language {
 pub struct AppConfig {
     pub theme: AppTheme,
     pub language: Language,
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -54,6 +60,7 @@ impl Default for AppConfig {
         Self {
             theme: AppTheme::Dark,
             language: Language::Es,
+            check_updates: true,
         }
     }
 }

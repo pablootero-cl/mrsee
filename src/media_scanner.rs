@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub enum MediaKind {
     Image,
     Video,
+    Audio,
 }
 
 #[derive(Clone, Debug)]
@@ -19,6 +20,9 @@ pub fn detect_kind(path: &Path) -> Option<MediaKind> {
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" => Some(MediaKind::Image),
         "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" => Some(MediaKind::Video),
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "wma" | "opus" | "aiff" | "mka" => {
+            Some(MediaKind::Audio)
+        }
         _ => None,
     }
 }

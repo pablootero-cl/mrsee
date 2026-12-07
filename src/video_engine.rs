@@ -49,6 +49,7 @@ pub struct VideoSession {
     pub playing: bool,
     pub looping: bool,
     pub speed: f64,
+    pub volume: f32,
     pub texture: Option<TextureHandle>,
     pub status_detail: String,
     codecs: CodecStatus,
@@ -82,6 +83,7 @@ impl VideoSession {
             playing: can_decode,
             looping: false,
             speed: 1.0,
+            volume: 1.0,
             texture: None,
             status_detail: initial_status,
             codecs,
@@ -125,7 +127,7 @@ impl VideoSession {
         let codecs_clone = self.codecs.clone();
         let ctx_clone = ctx.clone();
 
-        self.start_audio_process(start_secs, speed, looping);
+        self.start_audio_process(start_secs, speed, looping, self.volume);
 
         thread::spawn(move || {
             run_decode_loop(
@@ -142,7 +144,7 @@ impl VideoSession {
         });
     }
 
-    fn start_audio_process(&mut self, start_secs: f64, speed: f64, looping: bool) {
+    fn start_audio_process(&mut self, start_secs: f64, speed: f64, looping: bool, volume: f32) {
         self.stop_audio_process();
 
         let Some(audio_bin) = &self.codecs.audio_bin else {
@@ -150,10 +152,15 @@ impl VideoSession {
         };
 
         let is_vlc = audio_bin.to_ascii_lowercase().contains("vlc");
+        let clamped_vol = volume.clamp(0.0, 1.5);
+
         if !is_vlc {
+            let ffplay_vol = (clamped_vol * 100.0).round().clamp(0.0, 150.0) as u32;
             let mut args = vec![
                 "-nodisp".to_string(),
                 "-autoexit".to_string(),
+                "-volume".to_string(),
+                ffplay_vol.to_string(),
                 "-loglevel".to_string(),
                 "error".to_string(),
             ];
@@ -187,6 +194,8 @@ impl VideoSession {
                 "dummy".to_string(),
                 "--no-video".to_string(),
                 "--quiet".to_string(),
+                "--gain".to_string(),
+                format!("{clamped_vol:.2}"),
                 "--rate".to_string(),
                 format!("{speed:.2}"),
             ];
@@ -263,6 +272,13 @@ impl VideoSession {
         self.speed = speed;
         if self.playing {
             self.restart_playback(ctx);
+        }
+    }
+
+    pub fn set_volume(&mut self, vol: f32) {
+        self.volume = vol.clamp(0.0, 1.5);
+        if self.playing {
+            self.start_audio_process(self.position_secs, self.speed, self.looping, self.volume);
         }
     }
 
@@ -473,7 +489,6 @@ fn run_decode_loop(
             frame_idx += 1;
 
             if let Ok(mut guard) = shared.latest_frame.lock() {
-                // Sobrescribe si la UI aún no consumió el frame anterior: RAM acotada a 1 solo frame
                 *guard = Some(FramePacket {
                     rgba: buf.clone(),
                     width: w,

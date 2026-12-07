@@ -1,8 +1,10 @@
+use crate::audio_engine::{AudioSession, CANDLE_COUNT, SPECTRUM_BANDS};
 use crate::codecs::{self, CodecStatus};
 use crate::config::{AppConfig, AppTheme, Language};
 use crate::i18n::tr;
 use crate::media_scanner::{scan_directory, MediaEntry, MediaKind};
 use crate::photo_engine::PhotoSession;
+use crate::updater::{self, UpdatePhase, Updater};
 use crate::video_engine::VideoSession;
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText, Rounding, Sense, Stroke,
@@ -12,14 +14,24 @@ use image::{GenericImageView, ImageFormat};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AudioVisualizerMode {
+    Both,
+    Spectrum,
+    Candles,
+}
+
 pub struct MRSeeApp {
     pub config: AppConfig,
+    pub updater: Updater,
+    pub show_update_modal: bool,
     pub current_dir: PathBuf,
     pub subdirs: Vec<PathBuf>,
     pub files: Vec<MediaEntry>,
     pub selected_index: Option<usize>,
     pub photo: Option<PhotoSession>,
     pub video: Option<VideoSession>,
+    pub audio: Option<AudioSession>,
     pub fullscreen: bool,
     pub show_about: bool,
     pub status_msg: String,
@@ -27,6 +39,7 @@ pub struct MRSeeApp {
     pub new_meta_val: String,
     pub timeline_ratio: f64,
     pub initial_theme_applied: bool,
+    audio_viz_mode: AudioVisualizerMode,
 
     // Visualización de foto (ajustada por defecto o tamaño original)
     pub fit_to_screen: bool,
@@ -65,15 +78,23 @@ impl MRSeeApp {
         let codec_status = codecs::check_codecs();
         let show_codec_modal = !codec_status.is_complete();
 
+        let updater = Updater::new(config.check_updates);
+        if updater.auto_check {
+            updater.check_async(ctx);
+        }
+
         let start_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut app = Self {
             config,
+            updater,
+            show_update_modal: false,
             current_dir: start_dir.clone(),
             subdirs: Vec::new(),
             files: Vec::new(),
             selected_index: None,
             photo: None,
             video: None,
+            audio: None,
             fullscreen: false,
             show_about: false,
             status_msg: t.private_mode.to_string(),
@@ -81,6 +102,7 @@ impl MRSeeApp {
             new_meta_val: String::new(),
             timeline_ratio: 0.0,
             initial_theme_applied: false,
+            audio_viz_mode: AudioVisualizerMode::Both,
             fit_to_screen: true,
             show_rename_modal: false,
             rename_input: String::new(),
@@ -102,6 +124,13 @@ impl MRSeeApp {
         };
         app.reload_dir(start_dir, ctx);
         app
+    }
+
+    fn clear_active_media(&mut self) {
+        self.video = None;
+        self.photo = None;
+        self.audio = None;
+        self.timeline_ratio = 0.0;
     }
 
     fn set_theme(&mut self, theme: AppTheme, ctx: &egui::Context) {
@@ -232,8 +261,7 @@ impl MRSeeApp {
         let current_dir = self.current_dir.clone();
         let (_, files) = scan_directory(&current_dir);
         self.files = files;
-        self.photo = None;
-        self.video = None;
+        self.clear_active_media();
 
         if !self.files.is_empty() {
             let next_idx = prev_idx.min(self.files.len() - 1);
@@ -247,9 +275,7 @@ impl MRSeeApp {
     }
 
     pub fn reload_dir(&mut self, dir: PathBuf, ctx: &egui::Context) {
-        self.video = None;
-        self.photo = None;
-        self.timeline_ratio = 0.0;
+        self.clear_active_media();
         self.show_resize_panel = false;
         self.show_crop_panel = false;
         self.show_rename_modal = false;
@@ -274,9 +300,7 @@ impl MRSeeApp {
         if idx >= self.files.len() {
             return;
         }
-        self.video = None;
-        self.photo = None;
-        self.timeline_ratio = 0.0;
+        self.clear_active_media();
         self.show_resize_panel = false;
         self.show_crop_panel = false;
         self.show_rename_modal = false;
@@ -308,6 +332,17 @@ impl MRSeeApp {
                 self.video = Some(session);
                 self.status_msg = format!("({}/{}) {}", idx + 1, self.files.len(), entry.name);
             }
+            MediaKind::Audio => {
+                if !self.codec_status.has_ffmpeg || self.codec_status.audio_bin.is_none() {
+                    self.codec_status = codecs::check_codecs();
+                    if !self.codec_status.has_ffmpeg || self.codec_status.audio_bin.is_none() {
+                        self.show_codec_modal = true;
+                    }
+                }
+                let session = AudioSession::load(&entry.path, self.config.language, ctx);
+                self.audio = Some(session);
+                self.status_msg = format!("({}/{}) {}", idx + 1, self.files.len(), entry.name);
+            }
         }
     }
 
@@ -330,7 +365,8 @@ impl MRSeeApp {
         let modal_open = self.show_about
             || self.show_codec_modal
             || self.show_rename_modal
-            || self.show_delete_confirm;
+            || self.show_delete_confirm
+            || self.show_update_modal;
 
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
@@ -340,6 +376,8 @@ impl MRSeeApp {
                     self.show_rename_modal = false;
                 } else if self.show_codec_modal {
                     self.show_codec_modal = false;
+                } else if self.show_update_modal {
+                    self.show_update_modal = false;
                 } else if self.show_about {
                     self.show_about = false;
                 } else if self.fullscreen {
@@ -385,6 +423,9 @@ impl MRSeeApp {
             if let Some(v) = &mut self.video {
                 let next_play = !v.playing;
                 v.set_playing(next_play, ctx);
+            } else if let Some(a) = &mut self.audio {
+                let next_play = !a.playing;
+                a.set_playing(next_play, ctx);
             }
         }
     }
@@ -392,6 +433,7 @@ impl MRSeeApp {
 
 impl eframe::App for MRSeeApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.config.check_updates = self.updater.auto_check;
         self.config.save();
     }
 
@@ -433,6 +475,14 @@ impl eframe::App for MRSeeApp {
             if v.playing {
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
+        } else if let Some(a) = &mut self.audio {
+            a.tick(ctx);
+            if a.duration_secs > 0.0 {
+                self.timeline_ratio = (a.position_secs / a.duration_secs).clamp(0.0, 1.0);
+            }
+            if a.playing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
         }
 
         self.handle_global_input(ctx);
@@ -445,6 +495,8 @@ impl eframe::App for MRSeeApp {
         let mut need_close_resize = false;
         let mut new_theme_selected: Option<AppTheme> = None;
         let mut new_lang_selected: Option<Language> = None;
+
+        let update_phase = self.updater.phase();
 
         if !self.fullscreen {
             egui::TopBottomPanel::top("top_toolbar")
@@ -550,6 +602,19 @@ impl eframe::App for MRSeeApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button(format!("ℹ {}", t.about)).clicked() {
                                 self.show_about = !self.show_about;
+                            }
+
+                            let upd_label = match &update_phase {
+                                UpdatePhase::Available(info) => {
+                                    format!("⬆ {} {}", t.updates, info.version)
+                                }
+                                UpdatePhase::AppliedReadyToRestart { new_version, .. } => {
+                                    format!("🔁 {} {}", t.updates, new_version)
+                                }
+                                _ => format!("🔄 {}", t.updates),
+                            };
+                            if ui.button(upd_label).clicked() {
+                                self.show_update_modal = !self.show_update_modal;
                             }
 
                             egui::ComboBox::from_id_salt("lang_selector")
@@ -742,6 +807,7 @@ impl eframe::App for MRSeeApp {
                             let icon = match entry.kind {
                                 MediaKind::Image => "🖼",
                                 MediaKind::Video => "🎬",
+                                MediaKind::Audio => "🎵",
                             };
                             let resp =
                                 ui.selectable_label(selected, format!("{icon} {}", entry.name));
@@ -1082,6 +1148,89 @@ impl eframe::App for MRSeeApp {
                         self.config.language,
                         track_bg,
                         accent_color,
+                        muted_color,
+                    );
+                }
+            } else if let Some(audio) = &mut self.audio {
+                let controls_h = if self.fullscreen { 0.0 } else { 82.0 };
+                let view_size = Vec2::new(avail.x, (avail.y - controls_h).max(120.0));
+
+                ui.allocate_ui(view_size, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("🎵 {}", audio.title))
+                                    .strong()
+                                    .color(heading_color),
+                            );
+                            if !audio.status_detail.is_empty() {
+                                ui.label(
+                                    RichText::new(&audio.status_detail)
+                                        .small()
+                                        .color(muted_color),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            self.audio_viz_mode == AudioVisualizerMode::Candles,
+                                            format!("🕯 {}", t.viz_candles),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.audio_viz_mode = AudioVisualizerMode::Candles;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            self.audio_viz_mode == AudioVisualizerMode::Spectrum,
+                                            format!("📊 {}", t.viz_spectrum),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.audio_viz_mode = AudioVisualizerMode::Spectrum;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            self.audio_viz_mode == AudioVisualizerMode::Both,
+                                            format!("🎛 {}", t.viz_both),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.audio_viz_mode = AudioVisualizerMode::Both;
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(6.0);
+                        let viz_avail = ui.available_size();
+                        render_audio_visualizer(
+                            ui,
+                            audio,
+                            viz_avail,
+                            self.audio_viz_mode,
+                            is_dark,
+                            accent_color,
+                            track_bg,
+                            muted_color,
+                        );
+                    });
+                });
+
+                if !self.fullscreen {
+                    ui.separator();
+                    render_audio_controls(
+                        ui,
+                        audio,
+                        &mut self.timeline_ratio,
+                        &mut self.fullscreen,
+                        ctx,
+                        self.config.language,
+                        track_bg,
+                        accent_color,
+                        muted_color,
                     );
                 }
             } else {
@@ -1096,6 +1245,193 @@ impl eframe::App for MRSeeApp {
         }
         if open_delete_dialog {
             self.show_delete_confirm = true;
+        }
+
+        // Modal de actualizaciones
+        if self.show_update_modal {
+            let mut close_update = false;
+            let mut watch_changed = false;
+            let mut trigger_check = false;
+            let mut trigger_install: Option<updater::ReleaseInfo> = None;
+            let mut trigger_restart: Option<PathBuf> = None;
+            let mut trigger_open_folder: Option<PathBuf> = None;
+            let mut trigger_open_releases = false;
+
+            egui::Window::new(format!("🔄 {} — {}", t.updates, updater::repo_slug()))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(520.0, 320.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!("Versión actual: v{}", env!("CARGO_PKG_VERSION")))
+                            .strong()
+                            .color(heading_color),
+                    );
+                    ui.add_space(6.0);
+
+                    if ui
+                        .checkbox(&mut self.updater.auto_check, t.watch_updates)
+                        .changed()
+                    {
+                        watch_changed = true;
+                    }
+
+                    ui.separator();
+
+                    egui::ScrollArea::vertical()
+                        .max_height(155.0)
+                        .show(ui, |ui| match &update_phase {
+                            UpdatePhase::Idle => {
+                                ui.label(RichText::new(t.check_now).color(muted_color));
+                            }
+                            UpdatePhase::Checking => {
+                                ui.label(RichText::new(t.checking_updates).color(accent_color));
+                            }
+                            UpdatePhase::UpToDate(v) => {
+                                ui.label(
+                                    RichText::new(format!("{} (v{v})", t.up_to_date))
+                                        .color(heading_color),
+                                );
+                            }
+                            UpdatePhase::Available(info) => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}: {}",
+                                        t.new_version_available, info.version
+                                    ))
+                                    .strong()
+                                    .color(accent_color),
+                                );
+                                if let Some(asset) = &info.asset_name {
+                                    ui.label(
+                                        RichText::new(format!("Paquete: {asset}"))
+                                            .small()
+                                            .color(muted_color),
+                                    );
+                                }
+                                if !info.notes.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(&info.notes).small().color(heading_color));
+                                }
+                            }
+                            UpdatePhase::Downloading(asset) => {
+                                ui.label(
+                                    RichText::new(format!("{} ({asset})", t.downloading_update))
+                                        .color(accent_color),
+                                );
+                            }
+                            UpdatePhase::AppliedReadyToRestart {
+                                new_version,
+                                zip_path,
+                                bin_path,
+                            } => {
+                                ui.label(
+                                    RichText::new(format!("{new_version}: {}", t.restart_required_msg))
+                                        .strong()
+                                        .color(accent_color),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        t.saved_zip_at,
+                                        zip_path.display()
+                                    ))
+                                    .small()
+                                    .color(muted_color),
+                                );
+                                trigger_restart = Some(bin_path.clone());
+                                trigger_open_folder = Some(zip_path.clone());
+                            }
+                            UpdatePhase::DownloadedManual {
+                                new_version,
+                                zip_path,
+                                reason,
+                            } => {
+                                ui.label(
+                                    RichText::new(format!("{new_version}: {reason}"))
+                                        .color(heading_color),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        t.saved_zip_at,
+                                        zip_path.display()
+                                    ))
+                                    .small()
+                                    .color(accent_color),
+                                );
+                                trigger_open_folder = Some(zip_path.clone());
+                            }
+                            UpdatePhase::Error(err) => {
+                                ui.label(RichText::new(err).color(muted_color));
+                            }
+                        });
+
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(format!("🔍 {}", t.check_now)).clicked() {
+                            trigger_check = true;
+                        }
+
+                        if let UpdatePhase::Available(info) = &update_phase {
+                            if ui
+                                .button(format!("⬇ {}", t.download_and_install))
+                                .clicked()
+                            {
+                                trigger_install = Some(info.clone());
+                            }
+                        }
+
+                        match &update_phase {
+                            UpdatePhase::AppliedReadyToRestart { bin_path, zip_path, .. } => {
+                                if ui.button(format!("🔁 {}", t.restart_now)).clicked() {
+                                    updater::restart_application(bin_path, ctx);
+                                }
+                                if ui.button(format!("📂 {}", t.open_folder)).clicked() {
+                                    updater::open_folder_for_path(zip_path);
+                                }
+                            }
+                            UpdatePhase::DownloadedManual { zip_path, .. } => {
+                                if ui.button(format!("📂 {}", t.open_folder)).clicked() {
+                                    updater::open_folder_for_path(zip_path);
+                                }
+                            }
+                            _ => {
+                                let _ = (trigger_restart, trigger_open_folder);
+                            }
+                        }
+
+                        if ui.button(format!("🌐 {}", t.open_releases_page)).clicked() {
+                            trigger_open_releases = true;
+                        }
+
+                        if ui.button(t.close).clicked() {
+                            close_update = true;
+                        }
+                    });
+                });
+
+            if watch_changed {
+                let enabled = self.updater.auto_check;
+                self.config.check_updates = enabled;
+                self.config.save();
+                self.updater.set_auto_check(enabled, ctx);
+            }
+            if trigger_check {
+                self.updater.check_async(ctx);
+            }
+            if let Some(info) = trigger_install {
+                self.updater.install_update_async(info, ctx);
+            }
+            if trigger_open_releases {
+                updater::open_url_in_browser(updater::releases_url());
+            }
+            if close_update {
+                self.show_update_modal = false;
+            }
         }
 
         // Modal para renombrar imagen
@@ -1347,6 +1683,241 @@ fn install_cjk_font(ctx: &egui::Context) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_audio_visualizer(
+    ui: &mut egui::Ui,
+    audio: &AudioSession,
+    avail: Vec2,
+    mode: AudioVisualizerMode,
+    is_dark: bool,
+    accent_color: Color32,
+    track_bg: Color32,
+    muted_color: Color32,
+) {
+    let w = avail.x.max(180.0);
+    let h = avail.y.max(120.0);
+    let (rect, _resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let painter = ui.painter();
+
+    let box_fill = if is_dark {
+        Color32::from_rgb(12, 18, 32)
+    } else {
+        Color32::from_rgb(226, 232, 240)
+    };
+    painter.rect_filled(rect, Rounding::same(8.0), box_fill);
+    painter.rect_stroke(
+        rect,
+        Rounding::same(8.0),
+        Stroke::new(1.0_f32, track_bg),
+    );
+
+    let pad = 16.0_f32;
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + pad, rect.top() + pad),
+        Pos2::new(rect.right() - pad, rect.bottom() - pad),
+    );
+    if inner.width() <= 20.0 || inner.height() <= 20.0 {
+        return;
+    }
+
+    let (spec_rect, candle_rect) = match mode {
+        AudioVisualizerMode::Spectrum => (Some(inner), None),
+        AudioVisualizerMode::Candles => (None, Some(inner)),
+        AudioVisualizerMode::Both => {
+            let split_gap = 14.0_f32;
+            let half_h = ((inner.height() - split_gap) * 0.5).max(30.0);
+            let top_r = Rect::from_min_size(inner.min, Vec2::new(inner.width(), half_h));
+            let bot_r = Rect::from_min_size(
+                Pos2::new(inner.min.x, top_r.max.y + split_gap),
+                Vec2::new(inner.width(), half_h),
+            );
+            (Some(top_r), Some(bot_r))
+        }
+    };
+
+    if let Some(sr) = spec_rect {
+        painter.text(
+            Pos2::new(sr.left() + 4.0, sr.top() - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            "SPECTRUM",
+            egui::FontId::proportional(11.0),
+            muted_color,
+        );
+        let gap = 3.0_f32;
+        let bar_w = ((sr.width() - gap * (SPECTRUM_BANDS as f32 - 1.0)) / SPECTRUM_BANDS as f32)
+            .max(2.0);
+        let peak_color = if is_dark {
+            Color32::from_rgb(125, 211, 252)
+        } else {
+            Color32::from_rgb(3, 105, 161)
+        };
+
+        for (i, &level) in audio.spectrum.iter().enumerate() {
+            let bh = (sr.height() * level.clamp(0.04, 1.0)).max(3.0);
+            let bx = sr.left() + i as f32 * (bar_w + gap);
+            let bar_rect =
+                Rect::from_min_max(Pos2::new(bx, sr.bottom() - bh), Pos2::new(bx + bar_w, sr.bottom()));
+            let c = if level > 0.65 {
+                peak_color
+            } else {
+                accent_color
+            };
+            painter.rect_filled(bar_rect, Rounding::same(2.0), c);
+        }
+    }
+
+    if let Some(cr) = candle_rect {
+        painter.text(
+            Pos2::new(cr.left() + 4.0, cr.top() - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            "CANDLESTICK RHYTHM",
+            egui::FontId::proportional(11.0),
+            muted_color,
+        );
+        let mid_y = cr.center().y;
+        painter.line_segment(
+            [Pos2::new(cr.left(), mid_y), Pos2::new(cr.right(), mid_y)],
+            Stroke::new(1.0_f32, track_bg),
+        );
+
+        let gap = 4.0_f32;
+        let step_w = (cr.width() / CANDLE_COUNT as f32).max(4.0);
+        let body_w = (step_w - gap).max(2.0);
+
+        let bull_color = if is_dark {
+            Color32::from_rgb(52, 211, 153)
+        } else {
+            Color32::from_rgb(5, 150, 105)
+        };
+        let bear_color = if is_dark {
+            Color32::from_rgb(251, 113, 133)
+        } else {
+            Color32::from_rgb(225, 29, 72)
+        };
+
+        let y_from_val = |v: f32| -> f32 {
+            let c = v.clamp(0.05, 0.98);
+            cr.bottom() - c * cr.height()
+        };
+
+        for (i, candle) in audio.candles.iter().enumerate() {
+            let x_center = cr.left() + i as f32 * step_w + step_w * 0.5;
+            let y_high = y_from_val(candle.high);
+            let y_low = y_from_val(candle.low);
+            let y_open = y_from_val(candle.open);
+            let y_close = y_from_val(candle.close);
+
+            let is_bull = candle.close >= candle.open;
+            let color = if is_bull { bull_color } else { bear_color };
+
+            painter.line_segment(
+                [Pos2::new(x_center, y_high), Pos2::new(x_center, y_low)],
+                Stroke::new(1.5_f32, color),
+            );
+
+            let top_y = y_open.min(y_close);
+            let bot_y = y_open.max(y_close).max(top_y + 3.0);
+            let body_rect = Rect::from_min_max(
+                Pos2::new(x_center - body_w * 0.5, top_y),
+                Pos2::new(x_center + body_w * 0.5, bot_y),
+            );
+            painter.rect_filled(body_rect, Rounding::same(2.0), color);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_audio_controls(
+    ui: &mut egui::Ui,
+    audio: &mut AudioSession,
+    timeline_ratio: &mut f64,
+    fullscreen: &mut bool,
+    ctx: &egui::Context,
+    lang: Language,
+    track_bg: Color32,
+    accent_color: Color32,
+    muted_color: Color32,
+) {
+    let t = tr(lang);
+
+    ui.horizontal(|ui| {
+        let play_label = if audio.playing {
+            format!("⏸ {}", t.pause)
+        } else {
+            format!("▶ {}", t.play)
+        };
+        if ui.button(play_label).clicked() {
+            let next_play = !audio.playing;
+            audio.set_playing(next_play, ctx);
+        }
+
+        let loop_label = if audio.looping {
+            format!("🔁 {}", t.loop_on)
+        } else {
+            format!("🔁 {}", t.loop_off)
+        };
+        if ui.button(loop_label).clicked() {
+            audio.set_looping(!audio.looping, ctx);
+        }
+
+        let vol_icon = if audio.volume <= 0.01 {
+            "🔇"
+        } else if audio.volume < 0.5 {
+            "🔉"
+        } else {
+            "🔊"
+        };
+        ui.label(RichText::new(vol_icon).color(muted_color));
+        let mut vol_pct = (audio.volume * 100.0).round();
+        if ui
+            .add(
+                egui::Slider::new(&mut vol_pct, 0.0..=150.0)
+                    .suffix("%")
+                    .show_value(true)
+                    .clamping(egui::SliderClamping::Always),
+            )
+            .changed()
+        {
+            audio.set_volume(vol_pct / 100.0);
+        }
+
+        if ui.button(format!("⛶ {}", t.fullscreen)).clicked() {
+            *fullscreen = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+
+        if audio.duration_secs > 0.0 {
+            ui.label(format!(
+                "{:.1}s / {:.1}s",
+                audio.position_secs, audio.duration_secs
+            ));
+        } else {
+            ui.label(format!("{}: {:.1}s", t.position, audio.position_secs));
+        }
+    });
+
+    let bar_width = ui.available_width().max(120.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(bar_width, 18.0), Sense::click_and_drag());
+    if response.clicked() || response.dragged() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+            *timeline_ratio = ratio;
+            audio.seek_ratio(ratio, ctx);
+        }
+    }
+
+    let progress = (*timeline_ratio).clamp(0.0, 1.0) as f32;
+
+    ui.painter()
+        .rect_filled(rect, Rounding::same(4.0), track_bg);
+    let mut fill_rect = rect;
+    fill_rect.set_width(rect.width() * progress);
+    ui.painter()
+        .rect_filled(fill_rect, Rounding::same(4.0), accent_color);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_video_controls(
     ui: &mut egui::Ui,
     video: &mut VideoSession,
@@ -1356,6 +1927,7 @@ fn render_video_controls(
     lang: Language,
     track_bg: Color32,
     accent_color: Color32,
+    muted_color: Color32,
 ) {
     let t = tr(lang);
 
@@ -1385,6 +1957,27 @@ fn render_video_controls(
             if ui.selectable_label(active, format!("{spd:.1}x")).clicked() {
                 video.set_speed(spd, ctx);
             }
+        }
+
+        let vol_icon = if video.volume <= 0.01 {
+            "🔇"
+        } else if video.volume < 0.5 {
+            "🔉"
+        } else {
+            "🔊"
+        };
+        ui.label(RichText::new(vol_icon).color(muted_color));
+        let mut vol_pct = (video.volume * 100.0).round();
+        if ui
+            .add(
+                egui::Slider::new(&mut vol_pct, 0.0..=150.0)
+                    .suffix("%")
+                    .show_value(true)
+                    .clamping(egui::SliderClamping::Always),
+            )
+            .changed()
+        {
+            video.set_volume(vol_pct / 100.0);
         }
 
         if ui.button(format!("⛶ {}", t.fullscreen)).clicked() {

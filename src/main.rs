@@ -1,13 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_engine;
+mod codecs;
 mod config;
 mod desktop_integration;
 mod i18n;
 mod media_scanner;
 mod photo_engine;
 mod ui;
+mod updater;
 mod video_engine;
-mod codecs;
 
 use eframe::egui;
 use ui::MRSeeApp;
