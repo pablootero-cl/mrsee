@@ -25,3 +25,5 @@ Desktop.ini
 *.appimage
 *.flatpak
 EOF
+release/
+target/

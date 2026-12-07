@@ -5,6 +5,7 @@ mod codecs;
 mod config;
 mod desktop_integration;
 mod i18n;
+mod levels;
 mod media_scanner;
 mod photo_engine;
 mod ui;

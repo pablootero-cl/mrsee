@@ -2,15 +2,19 @@ use crate::audio_engine::{AudioSession, CANDLE_COUNT, SPECTRUM_BANDS};
 use crate::codecs::{self, CodecStatus};
 use crate::config::{AppConfig, AppTheme, Language};
 use crate::i18n::tr;
+use crate::levels::{
+    apply_lut_to_dynamic, compute_histogram_dynamic, handle_levels_shortcut,
+    show_levels_window, LevelsState,
+};
 use crate::media_scanner::{scan_directory, MediaEntry, MediaKind};
 use crate::photo_engine::PhotoSession;
 use crate::updater::{self, UpdatePhase, Updater};
 use crate::video_engine::VideoSession;
 use egui::{
-    Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText, Rounding, Sense, Stroke,
-    Vec2,
+    Color32, ColorImage, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText, Rounding,
+    Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
-use image::{GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageFormat};
 use std::fs;
 use std::path::PathBuf;
 
@@ -66,6 +70,12 @@ pub struct MRSeeApp {
     pub crop_h_input: String,
     pub drag_start_pos: Option<Pos2>,
     pub drag_current_pos: Option<Pos2>,
+
+    // Ajuste de niveles de color (Ctrl + L)
+    pub levels_state: LevelsState,
+    pub levels_histogram: [u32; 256],
+    pub levels_preview_source: Option<DynamicImage>,
+    pub levels_preview_texture: Option<TextureHandle>,
 }
 
 impl MRSeeApp {
@@ -121,9 +131,81 @@ impl MRSeeApp {
             crop_h_input: String::new(),
             drag_start_pos: None,
             drag_current_pos: None,
+            levels_state: LevelsState::default(),
+            levels_histogram: [0u32; 256],
+            levels_preview_source: None,
+            levels_preview_texture: None,
         };
         app.reload_dir(start_dir, ctx);
         app
+    }
+
+    fn reset_levels_session(&mut self) {
+        self.levels_state.open = false;
+        self.levels_state.reset();
+        self.levels_histogram = [0u32; 256];
+        self.levels_preview_source = None;
+        self.levels_preview_texture = None;
+    }
+
+    fn prepare_levels_for_photo(&mut self, ctx: &egui::Context) {
+        if let Some(photo) = &self.photo {
+            self.levels_histogram = compute_histogram_dynamic(&photo.image);
+            let (w, h) = photo.image.dimensions();
+            let max_dim = 1280u32;
+            let preview_base = if w > max_dim || h > max_dim {
+                photo
+                    .image
+                    .resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+            } else {
+                photo.image.clone()
+            };
+            self.levels_preview_source = Some(preview_base);
+            self.levels_state.reset();
+            self.rebuild_levels_preview(ctx);
+        }
+    }
+
+    fn rebuild_levels_preview(&mut self, ctx: &egui::Context) {
+        if !self.levels_state.open
+            || !self.levels_state.preview
+            || self.levels_state.is_identity()
+        {
+            self.levels_preview_texture = None;
+            return;
+        }
+        if let Some(base) = &self.levels_preview_source {
+            let lut = self.levels_state.build_lut();
+            let adjusted = apply_lut_to_dynamic(base, &lut);
+            let rgba = adjusted.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            self.levels_preview_texture = Some(ctx.load_texture(
+                "mrsee_levels_preview",
+                color_image,
+                TextureOptions::LINEAR,
+            ));
+        }
+    }
+
+    fn apply_levels_to_photo(&mut self, ctx: &egui::Context) {
+        if let Some(photo) = &mut self.photo {
+            if !self.levels_state.is_identity() {
+                let lut = self.levels_state.build_lut();
+                let new_img = apply_lut_to_dynamic(&photo.image, &lut);
+                let rgba = new_img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                photo.image = new_img;
+                photo.texture = Some(ctx.load_texture(
+                    "mrsee_photo_texture",
+                    color_image,
+                    TextureOptions::LINEAR,
+                ));
+                photo.dirty = true;
+            }
+        }
+        self.reset_levels_session();
     }
 
     fn clear_active_media(&mut self) {
@@ -131,6 +213,7 @@ impl MRSeeApp {
         self.photo = None;
         self.audio = None;
         self.timeline_ratio = 0.0;
+        self.reset_levels_session();
     }
 
     fn set_theme(&mut self, theme: AppTheme, ctx: &egui::Context) {
@@ -368,6 +451,19 @@ impl MRSeeApp {
             || self.show_delete_confirm
             || self.show_update_modal;
 
+        // Atajo Ctrl + L exclusivo para vista de imagen
+        if handle_levels_shortcut(ctx, &mut self.levels_state, self.photo.is_some(), modal_open) {
+            if self.levels_state.open {
+                self.show_resize_panel = false;
+                self.show_crop_panel = false;
+                self.drag_start_pos = None;
+                self.drag_current_pos = None;
+                self.prepare_levels_for_photo(ctx);
+            } else {
+                self.reset_levels_session();
+            }
+        }
+
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
                 if self.show_delete_confirm {
@@ -380,6 +476,8 @@ impl MRSeeApp {
                     self.show_update_modal = false;
                 } else if self.show_about {
                     self.show_about = false;
+                } else if self.levels_state.open {
+                    self.reset_levels_session();
                 } else if self.fullscreen {
                     action_exit_fs = true;
                 }
@@ -387,7 +485,7 @@ impl MRSeeApp {
             if i.key_pressed(egui::Key::F11) {
                 action_toggle_fs = true;
             }
-            if !self.show_crop_panel && !modal_open {
+            if !self.show_crop_panel && !self.levels_state.open && !modal_open {
                 if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowDown) {
                     action_step = Some(1);
                 }
@@ -493,6 +591,8 @@ impl eframe::App for MRSeeApp {
         let mut need_sync_inputs = false;
         let mut need_close_crop = false;
         let mut need_close_resize = false;
+        let mut open_levels_requested = false;
+        let mut close_levels_requested = false;
         let mut new_theme_selected: Option<AppTheme> = None;
         let mut new_lang_selected: Option<Language> = None;
 
@@ -527,20 +627,24 @@ impl eframe::App for MRSeeApp {
 
                         ui.separator();
 
+                        // Herramientas de imagen y guardado EXCLUSIVAS cuando hay una imagen activa
                         if let Some(photo) = &mut self.photo {
                             if ui.button(format!("↻ {}", t.rotate_90)).clicked() {
                                 photo.rotate_90(ctx);
                                 need_sync_inputs = true;
+                                close_levels_requested = true;
                                 self.status_msg = t.rotate_90.to_string();
                             }
                             if ui.button(format!("⇄ {}", t.flip_h)).clicked() {
                                 photo.flip_horizontal(ctx);
+                                close_levels_requested = true;
                                 self.status_msg = t.flip_h.to_string();
                             }
                             if ui.button(format!("📐 {}", t.resize)).clicked() {
                                 self.show_resize_panel = !self.show_resize_panel;
                                 if self.show_resize_panel {
                                     self.show_crop_panel = false;
+                                    close_levels_requested = true;
                                     self.drag_start_pos = None;
                                     self.drag_current_pos = None;
                                 }
@@ -549,12 +653,26 @@ impl eframe::App for MRSeeApp {
                                 self.show_crop_panel = !self.show_crop_panel;
                                 if self.show_crop_panel {
                                     self.show_resize_panel = false;
+                                    close_levels_requested = true;
                                     self.fit_to_screen = true;
                                     need_sync_inputs = true;
                                     self.status_msg = t.crop_mouse_hint.to_string();
                                 } else {
                                     self.drag_start_pos = None;
                                     self.drag_current_pos = None;
+                                }
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.levels_state.open,
+                                    format!("🎚 {}", t.levels),
+                                )
+                                .clicked()
+                            {
+                                if self.levels_state.open {
+                                    close_levels_requested = true;
+                                } else {
+                                    open_levels_requested = true;
                                 }
                             }
                             if ui.button(format!("💾 {}", t.save)).clicked() {
@@ -646,11 +764,21 @@ impl eframe::App for MRSeeApp {
                                 });
                             }
 
-                            ui.separator();
-                            ui.label(RichText::new(&self.status_msg).color(muted_color));
                         });
                     });
                 });
+
+            if close_levels_requested {
+                self.reset_levels_session();
+            }
+            if open_levels_requested && self.photo.is_some() {
+                self.show_resize_panel = false;
+                self.show_crop_panel = false;
+                self.drag_start_pos = None;
+                self.drag_current_pos = None;
+                self.levels_state.open = true;
+                self.prepare_levels_for_photo(ctx);
+            }
 
             if let Some(lang) = new_lang_selected {
                 self.set_language(lang, ctx);
@@ -882,12 +1010,37 @@ impl eframe::App for MRSeeApp {
         let mut open_rename_dialog = false;
         let mut open_delete_dialog = false;
 
+        if !self.fullscreen {
+            egui::TopBottomPanel::bottom("bottom_status_bar")
+                .exact_height(26.0)
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.label(RichText::new(&self.status_msg).small().color(muted_color));
+                    });
+                });
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             let avail = ui.available_size();
 
             if let Some(photo) = &self.photo {
-                if let Some(tex) = &photo.texture {
-                    let native_size = tex.size_vec2();
+                let active_tex = if self.levels_state.open
+                    && self.levels_state.preview
+                    && !self.levels_state.is_identity()
+                {
+                    self.levels_preview_texture
+                        .as_ref()
+                        .or(photo.texture.as_ref())
+                } else {
+                    photo.texture.as_ref()
+                };
+
+                if let Some(tex) = active_tex {
+                    let native_size = photo
+                        .texture
+                        .as_ref()
+                        .map(|t0| t0.size_vec2())
+                        .unwrap_or_else(|| tex.size_vec2());
                     let use_fit = self.fit_to_screen || self.show_crop_panel;
                     let draw_size = if use_fit {
                         fit_aspect_ratio(native_size, avail)
@@ -1239,6 +1392,27 @@ impl eframe::App for MRSeeApp {
                 });
             }
         });
+
+        // Ventana flotante de Niveles de Color (solo cuando hay imagen activa)
+        if self.photo.is_some() && self.levels_state.open {
+            let levels_resp = show_levels_window(
+                ctx,
+                &mut self.levels_state,
+                &self.levels_histogram,
+                &t,
+            );
+            if levels_resp.changed {
+                self.rebuild_levels_preview(ctx);
+            }
+            if levels_resp.apply_requested {
+                self.apply_levels_to_photo(ctx);
+                self.status_msg = t.levels.to_string();
+            } else if levels_resp.closed {
+                self.reset_levels_session();
+            }
+        } else if self.levels_state.open {
+            self.reset_levels_session();
+        }
 
         if open_rename_dialog {
             self.show_rename_modal = true;

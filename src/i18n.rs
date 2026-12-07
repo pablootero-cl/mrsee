@@ -24,6 +24,15 @@ pub struct Texts {
     pub flip_h: &'static str,
     pub resize: &'static str,
     pub crop: &'static str,
+    pub levels: &'static str,
+    pub levels_window_title: &'static str,
+    pub levels_preview: &'static str,
+    pub levels_auto: &'static str,
+    pub levels_auto_hint: &'static str,
+    pub levels_blacks: &'static str,
+    pub levels_grays: &'static str,
+    pub levels_whites: &'static str,
+    pub levels_reset: &'static str,
     pub save: &'static str,
     pub save_as: &'static str,
     pub apply: &'static str,
@@ -83,6 +92,15 @@ pub fn tr(lang: Language) -> Texts {
             flip_h: "Espejo",
             resize: "Redimensionar",
             crop: "Recortar",
+            levels: "Niveles",
+            levels_window_title: "Niveles (Ctrl + L)",
+            levels_preview: "Previsualización",
+            levels_auto: "Auto",
+            levels_auto_hint: "Ajusta automáticamente negros y blancos",
+            levels_blacks: "Negros",
+            levels_grays: "Grises",
+            levels_whites: "Blancos",
+            levels_reset: "Restablecer",
             save: "Guardar",
             save_as: "Guardar como",
             apply: "Aplicar",
@@ -115,7 +133,7 @@ pub fn tr(lang: Language) -> Texts {
             about_title: "Acerca de MRSee",
             about_body: "MRSee (Media RAM See) es un visor, reproductor y editor multimedia ligero de fotos, videos y audio escrito en Rust con egui.\n\n\
 • Privacidad y memoria: procesa imágenes, decodifica cuadros de video y analiza muestras de audio en memoria RAM sin crear archivos temporales en disco.\n\
-• Edición de fotos y gestión: rotación de 90°, espejo horizontal, redimensionado con o sin proporción, recorte interactivo arrastrando con el ratón, guardado y conversión de formato (PNG, JPG, WEBP, BMP, GIF), además de renombrar y eliminar archivos desde el menú contextual.\n\
+• Edición de fotos y gestión: rotación de 90°, espejo horizontal, redimensionado con o sin proporción, recorte interactivo arrastrando con el ratón, ajuste de niveles de color (Ctrl + L), guardado y conversión de formato (PNG, JPG, WEBP, BMP, GIF), además de renombrar y eliminar archivos desde el menú contextual.\n\
 • Metadatos: inspección, edición de campos y limpieza rápida de metadatos.\n\
 • Reproducción de video y audio: vista previa embebida con audio sincronizado, control de volumen (0% a 150%), velocidad de video (0.5x a 2.0x), bucle, línea de tiempo interactiva, visualizador de audio con espectro, velas y modo dual, y pantalla completa (F11 / Esc / Espacio).\n\
 • Configuración persistente: guarda automáticamente tu idioma (Español, English, Português, Français, Deutsch, 中文) y tema (Oscuro o Claro).\n\
@@ -147,6 +165,15 @@ Licencia: Gratuita / Open Source",
             flip_h: "Flip",
             resize: "Resize",
             crop: "Crop",
+            levels: "Levels",
+            levels_window_title: "Levels (Ctrl + L)",
+            levels_preview: "Preview",
+            levels_auto: "Auto",
+            levels_auto_hint: "Automatically adjusts blacks and whites",
+            levels_blacks: "Blacks",
+            levels_grays: "Grays",
+            levels_whites: "Whites",
+            levels_reset: "Reset",
             save: "Save",
             save_as: "Save as",
             apply: "Apply",
@@ -179,7 +206,7 @@ Licencia: Gratuita / Open Source",
             about_title: "About MRSee",
             about_body: "MRSee (Media RAM See) is a lightweight photo, video, and audio viewer, player, and editor built in Rust with egui.\n\n\
 • Privacy & memory: processes images, decodes video frames, and analyzes audio samples in RAM without creating temporary files on disk.\n\
-• Photo editing & file actions: 90° rotation, horizontal flip, resizing with or without aspect ratio, interactive mouse-drag cropping, format saving/conversion (PNG, JPG, WEBP, BMP, GIF), plus context-menu rename and delete.\n\
+• Photo editing & file actions: 90° rotation, horizontal flip, resizing with or without aspect ratio, interactive mouse-drag cropping, color levels adjustment (Ctrl + L), format saving/conversion (PNG, JPG, WEBP, BMP, GIF), plus context-menu rename and delete.\n\
 • Metadata: inspect, edit fields, and quickly clear metadata.\n\
 • Video & audio playback: embedded preview with synchronized audio, volume control (0% to 150%), video speed control (0.5x to 2.0x), loop, timeline seeking, audio visualizers (spectrum, candles, and both), and fullscreen (F11 / Esc / Space).\n\
 • Persistent settings: automatically saves your language (Español, English, Português, Français, Deutsch, 中文) and theme (Dark or Light).\n\
@@ -211,6 +238,15 @@ License: Free / Open Source",
             flip_h: "Espelho",
             resize: "Redimensionar",
             crop: "Cortar",
+            levels: "Níveis",
+            levels_window_title: "Níveis (Ctrl + L)",
+            levels_preview: "Pré-visualização",
+            levels_auto: "Auto",
+            levels_auto_hint: "Ajusta automaticamente pretos e brancos",
+            levels_blacks: "Pretos",
+            levels_grays: "Cinzas",
+            levels_whites: "Brancos",
+            levels_reset: "Redefinir",
             save: "Salvar",
             save_as: "Salvar como",
             apply: "Aplicar",
@@ -243,7 +279,7 @@ License: Free / Open Source",
             about_title: "Sobre o MRSee",
             about_body: "MRSee (Media RAM See) é um visualizador, reprodutor e editor leve de fotos, vídeos e áudio feito em Rust com egui.\n\n\
 • Privacidade e memória: processa imagens, decodifica quadros e analisa amostras de áudio na memória RAM sem criar arquivos temporários.\n\
-• Edição de fotos e arquivos: girar 90°, espelho horizontal, redimensionar, corte interativo com o mouse, conversão de formato (PNG, JPG, WEBP, BMP, GIF), além de renomear e excluir pelo menu de contexto.\n\
+• Edição de fotos e arquivos: girar 90°, espelho horizontal, redimensionar, corte interativo com o mouse, ajuste de níveis de cor (Ctrl + L), conversão de formato (PNG, JPG, WEBP, BMP, GIF), além de renomear e excluir pelo menu de contexto.\n\
 • Metadados: visualização, edição e limpeza rápida de metadados.\n\
 • Reprodução de vídeo e áudio: reprodução embutida com áudio sincronizado, controle de volume (0% a 150%), velocidade (0.5x a 2.0x), loop, linha do tempo, visualizadores de espectro e velas, e tela cheia (F11 / Esc / Espaço).\n\
 • Preferências salvas: idioma e tema (Escuro ou Claro) salvos automaticamente.\n\
@@ -275,6 +311,15 @@ Licença: Gratuita / Open Source",
             flip_h: "Miroir",
             resize: "Redimensionner",
             crop: "Rogner",
+            levels: "Niveaux",
+            levels_window_title: "Niveaux (Ctrl + L)",
+            levels_preview: "Aperçu",
+            levels_auto: "Auto",
+            levels_auto_hint: "Ajuste automatiquement les noirs et les blancs",
+            levels_blacks: "Noirs",
+            levels_grays: "Gris",
+            levels_whites: "Blancs",
+            levels_reset: "Réinitialiser",
             save: "Enregistrer",
             save_as: "Enregistrer sous",
             apply: "Appliquer",
@@ -307,7 +352,7 @@ Licença: Gratuita / Open Source",
             about_title: "À propos de MRSee",
             about_body: "MRSee (Media RAM See) est une visionneuse, un lecteur et un éditeur léger de photos, vidéos et audio écrit en Rust avec egui.\n\n\
 • Confidentialité et mémoire : traite les images, décode les trames vidéo et analyse l'audio en RAM sans fichiers temporaires.\n\
-• Édition photo et fichiers : rotation 90°, miroir horizontal, redimensionnement, rognage interactif à la souris, conversion de format (PNG, JPG, WEBP, BMP, GIF), ainsi que renommage et suppression via le menu contextuel.\n\
+• Édition photo et fichiers : rotation 90°, miroir horizontal, redimensionnement, rognage interactif à la souris, réglage des niveaux de couleur (Ctrl + L), conversion de format (PNG, JPG, WEBP, BMP, GIF), ainsi que renommage et suppression via le menu contextuel.\n\
 • Métadonnées : consultation, modification et nettoyage rapide des métadonnées.\n\
 • Lecture vidéo et audio : lecture intégrée avec audio synchronisé, volume (0 % à 150 %), vitesse (0.5x à 2.0x), boucle, barre de progression, visualisateurs spectre et bougies, et plein écran (F11 / Échap / Espace).\n\
 • Paramètres enregistrés : conserve automatiquement la langue et le thème (Sombre ou Clair).\n\
@@ -339,6 +384,15 @@ Licence : Gratuite / Open Source",
             flip_h: "Spiegeln",
             resize: "Skalieren",
             crop: "Zuschneiden",
+            levels: "Tonwerte",
+            levels_window_title: "Tonwerte (Strg + L)",
+            levels_preview: "Vorschau",
+            levels_auto: "Auto",
+            levels_auto_hint: "Passt Schwarz- und Weißpunkt automatisch an",
+            levels_blacks: "Schwarz",
+            levels_grays: "Grau",
+            levels_whites: "Weiß",
+            levels_reset: "Zurücksetzen",
             save: "Speichern",
             save_as: "Speichern unter",
             apply: "Anwenden",
@@ -371,7 +425,7 @@ Licence : Gratuite / Open Source",
             about_title: "Über MRSee",
             about_body: "MRSee (Media RAM See) ist ein schneller, schlanker Foto-, Video- und Audio-Viewer, Player und Editor in Rust mit egui.\n\n\
 • Datenschutz & RAM: Verarbeitet Bilder, dekodiert Videobilder und analysiert Audio im Arbeitsspeicher ohne temporäre Dateien.\n\
-• Fotobearbeitung & Dateien: 90°-Drehung, horizontales Spiegeln, Skalieren, interaktives Zuschneiden mit der Maus, Formatkonvertierung (PNG, JPG, WEBP, BMP, GIF) sowie Umbenennen und Löschen über das Kontextmenü.\n\
+• Fotobearbeitung & Dateien: 90°-Drehung, horizontales Spiegeln, Skalieren, interaktives Zuschneiden mit der Maus, Tonwertkorrektur (Strg + L), Formatkonvertierung (PNG, JPG, WEBP, BMP, GIF) sowie Umbenennen und Löschen über das Kontextmenü.\n\
 • Metadaten: Anzeigen, Bearbeiten und schnelles Entfernen von Metadaten.\n\
 • Video- & Audiowiedergabe: Eingebettete Wiedergabe mit synchronisiertem Audio, Lautstärke (0 % bis 150 %), Geschwindigkeit (0.5x bis 2.0x), Schleife, Zeitleiste, Spektrum- und Kerzen-Visualisierung sowie Vollbild (F11 / Esc / Leertaste).\n\
 • Gespeicherte Einstellungen: Merkt sich automatisch Sprache und Design (Dunkel oder Hell).\n\
@@ -403,6 +457,15 @@ Lizenz: Kostenlos / Open Source",
             flip_h: "水平镜像",
             resize: "调整大小",
             crop: "裁剪",
+            levels: "色阶",
+            levels_window_title: "色阶 (Ctrl + L)",
+            levels_preview: "预览",
+            levels_auto: "自动",
+            levels_auto_hint: "自动调整黑场与白场",
+            levels_blacks: "黑场",
+            levels_grays: "灰场",
+            levels_whites: "白场",
+            levels_reset: "重置",
             save: "保存",
             save_as: "另存为",
             apply: "应用",
@@ -435,9 +498,9 @@ Lizenz: Kostenlos / Open Source",
             about_title: "关于 MRSee",
             about_body: "MRSee（Media RAM See）是一款使用 Rust 和 egui 构建的轻量级图片、视频与音频查看器、播放器和编辑器。\n\n\
 • 隐私与内存：在内存中处理图像、解码视频帧并分析音频采样，不产生临时文件。\n\
-• 图片编辑与文件操作：支持 90° 旋转、水平镜像、调整尺寸、鼠标拖拽裁剪、格式转换保存（PNG、JPG、WEBP、BMP、GIF），以及右键菜单重命名和删除。\n\
+• 图片编辑与文件操作：支持 90° 旋转、水平镜像、调整尺寸、鼠标拖拽裁剪、色阶调整（Ctrl + L）、格式转换保存（PNG、JPG、WEBP、BMP、GIF），以及右键菜单重命名和删除。\n\
 • 元数据：支持查看、编辑字段和快速清除元数据。\n\
-• 视频与音频播放：支持内置播放与同步音频、音量调节（0% 至 150%）、倍速控制（0.5x 至 2.0x）、循环播放、进度定位、频谱与K线律动可视化以及全屏（F11 / Esc / 空格）。\n\
+• 视频与音频播放：内置播放与同步音频、音量调节（0% 至 150%）、倍速控制（0.5x 至 2.0x）、循环播放、进度定位、频谱与K线律动可视化以及全屏（F11 / Esc / 空格）。\n\
 • 自动保存设置：自动记住您选择的语言和深色/浅色主题。\n\
 • 支持的操作系统：Linux、Windows 和 macOS。\n\n\
 作者：Pablo Otero — 2026年12月\n\

@@ -1,6 +1,6 @@
 [package]
 name = "MRSee"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Visor multimedia ligero y privado en memoria RAM con edición de imágenes y reproducción de video en egui para Linux, Windows y macOS"
 
