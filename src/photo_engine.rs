@@ -50,7 +50,8 @@ impl PhotoSession {
     pub fn rebuild_texture(&mut self, ctx: &egui::Context) {
         let rgba = self.image.to_rgba8();
         let size = [rgba.width() as usize, rgba.height() as usize];
-        let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_flat_samples().as_slice());
+        let color_image =
+            ColorImage::from_rgba_unmultiplied(size, rgba.as_flat_samples().as_slice());
         let name = format!("mrsee_photo_{}", self.source_path.to_string_lossy());
         self.texture = Some(ctx.load_texture(name, color_image, TextureOptions::LINEAR));
     }

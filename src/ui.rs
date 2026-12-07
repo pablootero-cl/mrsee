@@ -3,10 +3,10 @@ use crate::codecs::{self, CodecStatus};
 use crate::config::{AppConfig, AppTheme, Language};
 use crate::i18n::tr;
 use crate::levels::{
-    apply_lut_to_dynamic, compute_histogram_dynamic, handle_levels_shortcut,
-    show_levels_window, LevelsState,
+    LevelsState, apply_lut_to_dynamic, compute_histogram_dynamic, handle_levels_shortcut,
+    show_levels_window,
 };
-use crate::media_scanner::{scan_directory, MediaEntry, MediaKind};
+use crate::media_scanner::{MediaEntry, MediaKind, scan_directory};
 use crate::photo_engine::PhotoSession;
 use crate::updater::{self, UpdatePhase, Updater};
 use crate::video_engine::VideoSession;
@@ -167,9 +167,7 @@ impl MRSeeApp {
     }
 
     fn rebuild_levels_preview(&mut self, ctx: &egui::Context) {
-        if !self.levels_state.open
-            || !self.levels_state.preview
-            || self.levels_state.is_identity()
+        if !self.levels_state.open || !self.levels_state.preview || self.levels_state.is_identity()
         {
             self.levels_preview_texture = None;
             return;
@@ -180,30 +178,24 @@ impl MRSeeApp {
             let rgba = adjusted.to_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
             let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-            self.levels_preview_texture = Some(ctx.load_texture(
-                "mrsee_levels_preview",
-                color_image,
-                TextureOptions::LINEAR,
-            ));
+            self.levels_preview_texture =
+                Some(ctx.load_texture("mrsee_levels_preview", color_image, TextureOptions::LINEAR));
         }
     }
 
     fn apply_levels_to_photo(&mut self, ctx: &egui::Context) {
-        if let Some(photo) = &mut self.photo {
-            if !self.levels_state.is_identity() {
-                let lut = self.levels_state.build_lut();
-                let new_img = apply_lut_to_dynamic(&photo.image, &lut);
-                let rgba = new_img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                photo.image = new_img;
-                photo.texture = Some(ctx.load_texture(
-                    "mrsee_photo_texture",
-                    color_image,
-                    TextureOptions::LINEAR,
-                ));
-                photo.dirty = true;
-            }
+        if let Some(photo) = &mut self.photo
+            && !self.levels_state.is_identity()
+        {
+            let lut = self.levels_state.build_lut();
+            let new_img = apply_lut_to_dynamic(&photo.image, &lut);
+            let rgba = new_img.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            photo.image = new_img;
+            photo.texture =
+                Some(ctx.load_texture("mrsee_photo_texture", color_image, TextureOptions::LINEAR));
+            photo.dirty = true;
         }
         self.reset_levels_session();
     }
@@ -279,7 +271,11 @@ impl MRSeeApp {
         self.crop_h_input = px_h.to_string();
     }
 
-    fn rename_current_photo(&mut self, new_name_raw: &str, ctx: &egui::Context) -> Result<(), String> {
+    fn rename_current_photo(
+        &mut self,
+        new_name_raw: &str,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
         let Some(photo) = &mut self.photo else {
             return Err("No hay imagen activa".to_string());
         };
@@ -294,10 +290,10 @@ impl MRSeeApp {
             .ok_or_else(|| "Ruta de carpeta inválida".to_string())?;
 
         let mut target = parent.join(trimmed);
-        if target.extension().is_none() {
-            if let Some(ext) = photo.source_path.extension() {
-                target.set_extension(ext);
-            }
+        if target.extension().is_none()
+            && let Some(ext) = photo.source_path.extension()
+        {
+            target.set_extension(ext);
         }
 
         if target == photo.source_path {
@@ -452,7 +448,12 @@ impl MRSeeApp {
             || self.show_update_modal;
 
         // Atajo Ctrl + L exclusivo para vista de imagen
-        if handle_levels_shortcut(ctx, &mut self.levels_state, self.photo.is_some(), modal_open) {
+        if handle_levels_shortcut(
+            ctx,
+            &mut self.levels_state,
+            self.photo.is_some(),
+            modal_open,
+        ) {
             if self.levels_state.open {
                 self.show_resize_panel = false;
                 self.show_crop_panel = false;
@@ -603,10 +604,10 @@ impl eframe::App for MRSeeApp {
                 .exact_height(42.0)
                 .show(ctx, |ui| {
                     ui.horizontal_centered(|ui| {
-                        if ui.button(format!("📁 {}", t.folder)).clicked() {
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                self.reload_dir(folder, ctx);
-                            }
+                        if ui.button(format!("📁 {}", t.folder)).clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            self.reload_dir(folder, ctx);
                         }
 
                         let fs_text = if self.fullscreen {
@@ -616,13 +617,13 @@ impl eframe::App for MRSeeApp {
                         };
                         if ui.button(format!("⛶ {fs_text}")).clicked() {
                             self.fullscreen = !self.fullscreen;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                                self.fullscreen,
+                            ));
                         }
 
-                        if !self.codec_status.is_complete() {
-                            if ui.button("⚠ FFmpeg").clicked() {
-                                self.show_codec_modal = true;
-                            }
+                        if !self.codec_status.is_complete() && ui.button("⚠ FFmpeg").clicked() {
+                            self.show_codec_modal = true;
                         }
 
                         ui.separator();
@@ -663,10 +664,7 @@ impl eframe::App for MRSeeApp {
                                 }
                             }
                             if ui
-                                .selectable_label(
-                                    self.levels_state.open,
-                                    format!("🎚 {}", t.levels),
-                                )
+                                .selectable_label(self.levels_state.open, format!("🎚 {}", t.levels))
                                 .clicked()
                             {
                                 if self.levels_state.open {
@@ -689,7 +687,7 @@ impl eframe::App for MRSeeApp {
                                     .unwrap_or_else(|| "imagen".to_string());
 
                                 let picked = rfd::FileDialog::new()
-                                    .set_file_name(&format!("{stem}.png"))
+                                    .set_file_name(format!("{stem}.png"))
                                     .add_filter("PNG (*.png)", &["png"])
                                     .add_filter("JPEG (*.jpg, *.jpeg)", &["jpg", "jpeg"])
                                     .add_filter("WEBP (*.webp)", &["webp"])
@@ -763,7 +761,6 @@ impl eframe::App for MRSeeApp {
                                     AppTheme::Dark
                                 });
                             }
-
                         });
                     });
                 });
@@ -803,21 +800,20 @@ impl eframe::App for MRSeeApp {
                         );
                         ui.checkbox(&mut self.resize_keep_aspect, t.keep_aspect);
 
-                        if ui.button(t.apply).clicked() {
-                            if let (Ok(w), Ok(h)) = (
+                        if ui.button(t.apply).clicked()
+                            && let (Ok(w), Ok(h)) = (
                                 self.resize_w_input.trim().parse::<u32>(),
                                 self.resize_h_input.trim().parse::<u32>(),
-                            ) {
-                                if let Some(photo) = &mut self.photo {
-                                    match photo.resize_image(w, h, self.resize_keep_aspect, ctx) {
-                                        Ok(_) => {
-                                            need_sync_inputs = true;
-                                            need_close_resize = true;
-                                            self.status_msg = format!("{w}x{h} px");
-                                        }
-                                        Err(e) => self.status_msg = e,
-                                    }
+                            )
+                            && let Some(photo) = &mut self.photo
+                        {
+                            match photo.resize_image(w, h, self.resize_keep_aspect, ctx) {
+                                Ok(_) => {
+                                    need_sync_inputs = true;
+                                    need_close_resize = true;
+                                    self.status_msg = format!("{w}x{h} px");
                                 }
+                                Err(e) => self.status_msg = e,
                             }
                         }
 
@@ -853,23 +849,22 @@ impl eframe::App for MRSeeApp {
                             egui::TextEdit::singleline(&mut self.crop_h_input).desired_width(70.0),
                         );
 
-                        if ui.button(format!("✂ {}", t.apply_crop)).clicked() {
-                            if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                        if ui.button(format!("✂ {}", t.apply_crop)).clicked()
+                            && let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
                                 self.crop_x_input.trim().parse::<u32>(),
                                 self.crop_y_input.trim().parse::<u32>(),
                                 self.crop_w_input.trim().parse::<u32>(),
                                 self.crop_h_input.trim().parse::<u32>(),
-                            ) {
-                                if let Some(photo) = &mut self.photo {
-                                    match photo.crop_image(x, y, w, h, ctx) {
-                                        Ok(_) => {
-                                            need_sync_inputs = true;
-                                            need_close_crop = true;
-                                            self.status_msg = format!("({x},{y}) {w}x{h} px");
-                                        }
-                                        Err(e) => self.status_msg = e,
-                                    }
+                            )
+                            && let Some(photo) = &mut self.photo
+                        {
+                            match photo.crop_image(x, y, w, h, ctx) {
+                                Ok(_) => {
+                                    need_sync_inputs = true;
+                                    need_close_crop = true;
+                                    self.status_msg = format!("({x},{y}) {w}x{h} px");
                                 }
+                                Err(e) => self.status_msg = e,
                             }
                         }
 
@@ -909,13 +904,12 @@ impl eframe::App for MRSeeApp {
                     let mut clicked_file_idx: Option<usize> = None;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        if self.current_dir.parent().is_some() {
-                            if ui
+                        if self.current_dir.parent().is_some()
+                            && ui
                                 .selectable_label(false, format!("⬆ {}", t.parent_dir))
                                 .clicked()
-                            {
-                                clicked_parent = true;
-                            }
+                        {
+                            clicked_parent = true;
                         }
 
                         for d in &self.subdirs {
@@ -974,7 +968,8 @@ impl eframe::App for MRSeeApp {
                             egui::ScrollArea::vertical()
                                 .max_height(screen_rect.height() * 0.45)
                                 .show(ui, |ui| {
-                                    let keys: Vec<String> = photo.metadata.keys().cloned().collect();
+                                    let keys: Vec<String> =
+                                        photo.metadata.keys().cloned().collect();
                                     for k in keys {
                                         if let Some(v) = photo.metadata.get_mut(&k) {
                                             ui.horizontal(|ui| {
@@ -1075,10 +1070,7 @@ impl eframe::App for MRSeeApp {
                                 ui.close_menu();
                             }
                             if ui
-                                .selectable_label(
-                                    !self.fit_to_screen,
-                                    "Ver imagen tamaño original",
-                                )
+                                .selectable_label(!self.fit_to_screen, "Ver imagen tamaño original")
                                 .clicked()
                             {
                                 self.fit_to_screen = false;
@@ -1117,25 +1109,12 @@ impl eframe::App for MRSeeApp {
                                 self.drag_start_pos = response.interact_pointer_pos();
                                 self.drag_current_pos = self.drag_start_pos;
                             }
-                            if response.dragged() {
-                                if let Some(pos) = response.interact_pointer_pos() {
-                                    self.drag_current_pos = Some(pos);
-                                    if let Some(start) = self.drag_start_pos {
-                                        let sel_rect = Rect::from_two_pos(start, pos);
-                                        self.update_crop_inputs_from_rect(
-                                            sel_rect,
-                                            fitted_rect,
-                                            img_w,
-                                            img_h,
-                                        );
-                                    }
-                                }
-                            }
-                            if response.drag_stopped() {
-                                if let (Some(start), Some(end)) =
-                                    (self.drag_start_pos, self.drag_current_pos)
-                                {
-                                    let sel_rect = Rect::from_two_pos(start, end);
+                            if response.dragged()
+                                && let Some(pos) = response.interact_pointer_pos()
+                            {
+                                self.drag_current_pos = Some(pos);
+                                if let Some(start) = self.drag_start_pos {
+                                    let sel_rect = Rect::from_two_pos(start, pos);
                                     self.update_crop_inputs_from_rect(
                                         sel_rect,
                                         fitted_rect,
@@ -1143,6 +1122,18 @@ impl eframe::App for MRSeeApp {
                                         img_h,
                                     );
                                 }
+                            }
+                            if response.drag_stopped()
+                                && let (Some(start), Some(end)) =
+                                    (self.drag_start_pos, self.drag_current_pos)
+                            {
+                                let sel_rect = Rect::from_two_pos(start, end);
+                                self.update_crop_inputs_from_rect(
+                                    sel_rect,
+                                    fitted_rect,
+                                    img_w,
+                                    img_h,
+                                );
                             }
 
                             let active_rect = if let (Some(a), Some(b)) =
@@ -1204,10 +1195,7 @@ impl eframe::App for MRSeeApp {
                     } else {
                         egui::ScrollArea::both().show(ui, |ui| {
                             let (rect, response) = ui.allocate_exact_size(
-                                Vec2::new(
-                                    draw_size.x.max(avail.x),
-                                    draw_size.y.max(avail.y),
-                                ),
+                                Vec2::new(draw_size.x.max(avail.x), draw_size.y.max(avail.y)),
                                 Sense::click(),
                             );
                             response.context_menu(|ui| {
@@ -1395,12 +1383,8 @@ impl eframe::App for MRSeeApp {
 
         // Ventana flotante de Niveles de Color (solo cuando hay imagen activa)
         if self.photo.is_some() && self.levels_state.open {
-            let levels_resp = show_levels_window(
-                ctx,
-                &mut self.levels_state,
-                &self.levels_histogram,
-                &t,
-            );
+            let levels_resp =
+                show_levels_window(ctx, &mut self.levels_state, &self.levels_histogram, &t);
             if levels_resp.changed {
                 self.rebuild_levels_preview(ctx);
             }
@@ -1453,9 +1437,9 @@ impl eframe::App for MRSeeApp {
 
                     ui.separator();
 
-                    egui::ScrollArea::vertical()
-                        .max_height(155.0)
-                        .show(ui, |ui| match &update_phase {
+                    egui::ScrollArea::vertical().max_height(155.0).show(
+                        ui,
+                        |ui| match &update_phase {
                             UpdatePhase::Idle => {
                                 ui.label(RichText::new(t.check_now).color(muted_color));
                             }
@@ -1486,7 +1470,9 @@ impl eframe::App for MRSeeApp {
                                 }
                                 if !info.notes.is_empty() {
                                     ui.add_space(4.0);
-                                    ui.label(RichText::new(&info.notes).small().color(heading_color));
+                                    ui.label(
+                                        RichText::new(&info.notes).small().color(heading_color),
+                                    );
                                 }
                             }
                             UpdatePhase::Downloading(asset) => {
@@ -1501,9 +1487,12 @@ impl eframe::App for MRSeeApp {
                                 bin_path,
                             } => {
                                 ui.label(
-                                    RichText::new(format!("{new_version}: {}", t.restart_required_msg))
-                                        .strong()
-                                        .color(accent_color),
+                                    RichText::new(format!(
+                                        "{new_version}: {}",
+                                        t.restart_required_msg
+                                    ))
+                                    .strong()
+                                    .color(accent_color),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
@@ -1542,7 +1531,8 @@ impl eframe::App for MRSeeApp {
                             UpdatePhase::Error(err) => {
                                 ui.label(RichText::new(err).color(muted_color));
                             }
-                        });
+                        },
+                    );
 
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
@@ -1550,17 +1540,16 @@ impl eframe::App for MRSeeApp {
                             trigger_check = true;
                         }
 
-                        if let UpdatePhase::Available(info) = &update_phase {
-                            if ui
-                                .button(format!("⬇ {}", t.download_and_install))
-                                .clicked()
-                            {
-                                trigger_install = Some(info.clone());
-                            }
+                        if let UpdatePhase::Available(info) = &update_phase
+                            && ui.button(format!("⬇ {}", t.download_and_install)).clicked()
+                        {
+                            trigger_install = Some(info.clone());
                         }
 
                         match &update_phase {
-                            UpdatePhase::AppliedReadyToRestart { bin_path, zip_path, .. } => {
+                            UpdatePhase::AppliedReadyToRestart {
+                                bin_path, zip_path, ..
+                            } => {
                                 if ui.button(format!("🔁 {}", t.restart_now)).clicked() {
                                     updater::restart_application(bin_path, ctx);
                                 }
@@ -1678,9 +1667,11 @@ impl eframe::App for MRSeeApp {
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("Esta acción eliminará el archivo permanentemente del disco.")
-                                .small()
-                                .color(muted_color),
+                            RichText::new(
+                                "Esta acción eliminará el archivo permanentemente del disco.",
+                            )
+                            .small()
+                            .color(muted_color),
                         );
                         ui.separator();
                         ui.horizontal(|ui| {
@@ -1837,10 +1828,9 @@ fn install_cjk_font(ctx: &egui::Context) {
     for path in candidates {
         if let Ok(bytes) = fs::read(path) {
             let mut fonts = FontDefinitions::default();
-            fonts.font_data.insert(
-                "cjk_fallback".to_owned(),
-                FontData::from_owned(bytes).into(),
-            );
+            fonts
+                .font_data
+                .insert("cjk_fallback".to_owned(), FontData::from_owned(bytes));
             fonts
                 .families
                 .entry(FontFamily::Proportional)
@@ -1879,11 +1869,7 @@ fn render_audio_visualizer(
         Color32::from_rgb(226, 232, 240)
     };
     painter.rect_filled(rect, Rounding::same(8.0), box_fill);
-    painter.rect_stroke(
-        rect,
-        Rounding::same(8.0),
-        Stroke::new(1.0_f32, track_bg),
-    );
+    painter.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, track_bg));
 
     let pad = 16.0_f32;
     let inner = Rect::from_min_max(
@@ -1918,8 +1904,8 @@ fn render_audio_visualizer(
             muted_color,
         );
         let gap = 3.0_f32;
-        let bar_w = ((sr.width() - gap * (SPECTRUM_BANDS as f32 - 1.0)) / SPECTRUM_BANDS as f32)
-            .max(2.0);
+        let bar_w =
+            ((sr.width() - gap * (SPECTRUM_BANDS as f32 - 1.0)) / SPECTRUM_BANDS as f32).max(2.0);
         let peak_color = if is_dark {
             Color32::from_rgb(125, 211, 252)
         } else {
@@ -1929,8 +1915,10 @@ fn render_audio_visualizer(
         for (i, &level) in audio.spectrum.iter().enumerate() {
             let bh = (sr.height() * level.clamp(0.04, 1.0)).max(3.0);
             let bx = sr.left() + i as f32 * (bar_w + gap);
-            let bar_rect =
-                Rect::from_min_max(Pos2::new(bx, sr.bottom() - bh), Pos2::new(bx + bar_w, sr.bottom()));
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(bx, sr.bottom() - bh),
+                Pos2::new(bx + bar_w, sr.bottom()),
+            );
             let c = if level > 0.65 {
                 peak_color
             } else {
@@ -2073,12 +2061,12 @@ fn render_audio_controls(
     let bar_width = ui.available_width().max(120.0);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(bar_width, 18.0), Sense::click_and_drag());
-    if response.clicked() || response.dragged() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-            *timeline_ratio = ratio;
-            audio.seek_ratio(ratio, ctx);
-        }
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+        *timeline_ratio = ratio;
+        audio.seek_ratio(ratio, ctx);
     }
 
     let progress = (*timeline_ratio).clamp(0.0, 1.0) as f32;
@@ -2172,12 +2160,12 @@ fn render_video_controls(
     let bar_width = ui.available_width().max(120.0);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(bar_width, 18.0), Sense::click_and_drag());
-    if response.clicked() || response.dragged() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-            *timeline_ratio = ratio;
-            video.seek_ratio(ratio, ctx);
-        }
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+        *timeline_ratio = ratio;
+        video.seek_ratio(ratio, ctx);
     }
 
     let progress = (*timeline_ratio).clamp(0.0, 1.0) as f32;

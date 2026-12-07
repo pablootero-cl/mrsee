@@ -237,7 +237,7 @@ pub fn show_levels_window(
             }
 
             // Control 3: Blancos
-            let min_white = state.black.saturating_add(1).min(255);
+            let min_white = state.black.saturating_add(1);
             if state.white < min_white {
                 state.white = min_white;
             }
@@ -290,12 +290,17 @@ fn draw_histogram(ui: &mut egui::Ui, histogram: &[u32; 256], black: u8, white: u
     );
 
     let max_val = (*histogram.iter().max().unwrap_or(&1)).max(1) as f32;
-    let bar_color = visuals.widgets.inactive.fg_stroke.color.gamma_multiply(0.75);
+    let bar_color = visuals
+        .widgets
+        .inactive
+        .fg_stroke
+        .color
+        .gamma_multiply(0.75);
 
-    for i in 0..256 {
+    for (i, &count) in histogram.iter().enumerate().take(256) {
         let norm_x = i as f32 / 255.0;
         let x = egui::lerp(rect.left()..=rect.right(), norm_x);
-        let h = (histogram[i] as f32 / max_val) * (rect.height() - 4.0);
+        let h = (count as f32 / max_val) * (rect.height() - 4.0);
         if h > 0.0 {
             painter.line_segment(
                 [

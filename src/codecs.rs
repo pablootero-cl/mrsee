@@ -1,5 +1,4 @@
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -35,16 +34,16 @@ impl CodecStatus {
 
 fn find_binary(name: &str) -> Option<String> {
     // 1. Buscar en el mismo directorio que el ejecutable
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = if cfg!(windows) {
-                dir.join(format!("{name}.exe"))
-            } else {
-                dir.join(name)
-            };
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().into_owned());
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let candidate = if cfg!(windows) {
+            dir.join(format!("{name}.exe"))
+        } else {
+            dir.join(name)
+        };
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
         }
     }
 
@@ -204,14 +203,21 @@ pub fn launch_codec_installer() -> Result<(), String> {
             "xterm",
         ] {
             let res = if term == "gnome-terminal" {
-                Command::new(term).args(["--", "bash", "-c", script]).spawn()
+                Command::new(term)
+                    .args(["--", "bash", "-c", script])
+                    .spawn()
             } else {
-                Command::new(term).args(["-e", "bash", "-c", script]).spawn()
+                Command::new(term)
+                    .args(["-e", "bash", "-c", script])
+                    .spawn()
             };
             if res.is_ok() {
                 return Ok(());
             }
         }
-        Err("No se encontró un emulador de terminal. Instala 'ffmpeg' desde tu gestor de paquetes.".to_string())
+        Err(
+            "No se encontró un emulador de terminal. Instala 'ffmpeg' desde tu gestor de paquetes."
+                .to_string(),
+        )
     }
 }

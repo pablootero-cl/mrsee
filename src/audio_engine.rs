@@ -1,11 +1,11 @@
-use crate::codecs::{check_codecs, CodecStatus};
+use crate::codecs::{CodecStatus, check_codecs};
 use crate::config::Language;
 use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -310,42 +310,43 @@ impl AudioSession {
         let mut band_targets = [0.05_f32; SPECTRUM_BANDS];
         let mut has_samples = false;
 
-        if let Ok(guard) = self.shared.lock() {
-            if !guard.samples.is_empty() && guard.sample_rate > 1.0 {
-                has_samples = true;
-                let center_idx = (self.position_secs * guard.sample_rate) as usize;
-                let window_len = 256usize;
-                let start = center_idx.saturating_sub(window_len / 2);
-                let end = (start + window_len).min(guard.samples.len());
+        if let Ok(guard) = self.shared.lock()
+            && !guard.samples.is_empty()
+            && guard.sample_rate > 1.0
+        {
+            has_samples = true;
+            let center_idx = (self.position_secs * guard.sample_rate) as usize;
+            let window_len = 256usize;
+            let start = center_idx.saturating_sub(window_len / 2);
+            let end = (start + window_len).min(guard.samples.len());
 
-                if end > start {
-                    let slice = &guard.samples[start..end];
-                    let mut sum_sq = 0.0_f32;
-                    for &s in slice {
-                        sum_sq += s * s;
-                    }
-                    instant_energy = ((sum_sq / slice.len() as f32).sqrt() * 3.4).clamp(0.04, 1.0);
+            if end > start {
+                let slice = &guard.samples[start..end];
+                let mut sum_sq = 0.0_f32;
+                for &s in slice {
+                    sum_sq += s * s;
+                }
+                instant_energy = ((sum_sq / slice.len() as f32).sqrt() * 3.4).clamp(0.04, 1.0);
 
-                    let chunk = (slice.len() / SPECTRUM_BANDS).max(1);
-                    for b in 0..SPECTRUM_BANDS {
-                        let b_start = b * chunk;
-                        let b_end = ((b + 1) * chunk).min(slice.len());
-                        if b_start < b_end {
-                            let mut peak = 0.0_f32;
-                            let mut acc = 0.0_f32;
-                            for &v in &slice[b_start..b_end] {
-                                let av = v.abs();
-                                if av > peak {
-                                    peak = av;
-                                }
-                                acc += av;
+                let chunk = (slice.len() / SPECTRUM_BANDS).max(1);
+                for (b, target) in band_targets.iter_mut().enumerate().take(SPECTRUM_BANDS) {
+                    let b_start = b * chunk;
+                    let b_end = ((b + 1) * chunk).min(slice.len());
+                    if b_start < b_end {
+                        let mut peak = 0.0_f32;
+                        let mut acc = 0.0_f32;
+                        for &v in &slice[b_start..b_end] {
+                            let av = v.abs();
+                            if av > peak {
+                                peak = av;
                             }
-                            let avg = acc / (b_end - b_start) as f32;
-                            let shape_weight = 1.0 - (b as f32 / SPECTRUM_BANDS as f32) * 0.35;
-                            let val = ((peak * 0.65 + avg * 0.85) * 3.2 * shape_weight)
-                                .clamp(0.05, 1.0);
-                            band_targets[b] = val;
+                            acc += av;
                         }
+                        let avg = acc / (b_end - b_start) as f32;
+                        let shape_weight = 1.0 - (b as f32 / SPECTRUM_BANDS as f32) * 0.35;
+                        let val =
+                            ((peak * 0.65 + avg * 0.85) * 3.2 * shape_weight).clamp(0.05, 1.0);
+                        *target = val;
                     }
                 }
             }
@@ -376,8 +377,14 @@ impl AudioSession {
             let prev_close = self.candles.last().map(|c| c.close).unwrap_or(0.35);
             let delta = ((instant_energy - 0.35) * 0.55).clamp(-0.35, 0.35);
             let new_close = (prev_close + delta).clamp(0.12, 0.92);
-            let high = prev_close.max(new_close).max(instant_energy).clamp(0.18, 0.98);
-            let low = prev_close.min(new_close).min(instant_energy * 0.65).clamp(0.06, 0.85);
+            let high = prev_close
+                .max(new_close)
+                .max(instant_energy)
+                .clamp(0.18, 0.98);
+            let low = prev_close
+                .min(new_close)
+                .min(instant_energy * 0.65)
+                .clamp(0.06, 0.85);
 
             for i in 0..(CANDLE_COUNT - 1) {
                 self.candles[i] = self.candles[i + 1];
@@ -417,10 +424,10 @@ fn analyze_audio_in_ram(
     }
 
     let duration = probe_audio_duration(&path, &codecs.ffprobe_bin).unwrap_or(0.0);
-    if duration > 0.0 {
-        if let Ok(mut guard) = shared.lock() {
-            guard.duration_secs = duration;
-        }
+    if duration > 0.0
+        && let Ok(mut guard) = shared.lock()
+    {
+        guard.duration_secs = duration;
     }
 
     let sample_rate = 8000u32;
@@ -449,7 +456,7 @@ fn analyze_audio_in_ram(
 
     if let Ok(output) = out {
         let mut samples = Vec::with_capacity(output.stdout.len() / 2);
-        for chunk in output.stdout.chunks_exact(2) {
+        for chunk in output.stdout.as_chunks::<2>().0 {
             let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
             samples.push(s);
         }
@@ -487,5 +494,8 @@ fn probe_audio_duration(path: &Path, ffprobe_bin: &str) -> Option<f64> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().ok()
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
 }

@@ -35,24 +35,24 @@ pub fn scan_directory(dir: &Path) -> (Vec<PathBuf>, Vec<MediaEntry>) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
-                    if !name.starts_with('.') {
-                        dirs.push(path);
-                    }
+                if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string())
+                    && !name.starts_with('.')
+                {
+                    dirs.push(path);
                 }
-            } else if path.is_file() {
-                if let Some(kind) = detect_kind(&path) {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    media.push(MediaEntry { path, name, kind });
-                }
+            } else if path.is_file()
+                && let Some(kind) = detect_kind(&path)
+            {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                media.push(MediaEntry { path, name, kind });
             }
         }
     }
 
     dirs.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    media.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    media.sort_by_key(|a| a.name.to_lowercase());
     (dirs, media)
 }

@@ -14,8 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const REPO_OWNER: &str = "pablootero-cl";
 const REPO_NAME: &str = "mrsee";
-const LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/pablootero-cl/mrsee/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/pablootero-cl/mrsee/releases/latest";
 const RELEASES_PAGE_URL: &str = "https://github.com/pablootero-cl/mrsee/releases";
 
 #[derive(Clone, Debug)]
@@ -144,12 +143,7 @@ pub fn repo_slug() -> String {
 }
 
 fn platform_tag() -> String {
-    let os = match std::env::consts::OS {
-        "linux" => "linux",
-        "windows" => "windows",
-        "macos" => "macos",
-        other => other,
-    };
+    let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     format!("{os}-{arch}")
 }
@@ -348,8 +342,8 @@ fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Error creando carpeta padre: {e}"))?;
             }
-            let mut out_file =
-                File::create(&out_path).map_err(|e| format!("Error creando archivo extraído: {e}"))?;
+            let mut out_file = File::create(&out_path)
+                .map_err(|e| format!("Error creando archivo extraído: {e}"))?;
             io::copy(&mut entry, &mut out_file)
                 .map_err(|e| format!("Error escribiendo archivo extraído: {e}"))?;
         }
@@ -390,14 +384,14 @@ fn replace_current_executable(new_bin_src: &Path, zip_path: &Path, version: &str
 
     let _ = fs::remove_file(&backup_path);
 
-    if current_exe.exists() {
-        if let Err(e) = fs::rename(&current_exe, &backup_path) {
-            return UpdatePhase::DownloadedManual {
-                new_version: version.to_string(),
-                zip_path: zip_path.to_path_buf(),
-                reason: format!("No se pudo mover el binario anterior para reemplazarlo: {e}"),
-            };
-        }
+    if current_exe.exists()
+        && let Err(e) = fs::rename(&current_exe, &backup_path)
+    {
+        return UpdatePhase::DownloadedManual {
+            new_version: version.to_string(),
+            zip_path: zip_path.to_path_buf(),
+            reason: format!("No se pudo mover el binario anterior para reemplazarlo: {e}"),
+        };
     }
 
     if let Err(e) = fs::copy(new_bin_src, &current_exe) {
@@ -432,7 +426,10 @@ fn download_and_apply_zip(version: &str, asset_name: &str, url: &str) -> UpdateP
 
     let resp = match agent
         .get(url)
-        .set("User-Agent", &format!("MRSee/{}", env!("CARGO_PKG_VERSION")))
+        .set(
+            "User-Agent",
+            &format!("MRSee/{}", env!("CARGO_PKG_VERSION")),
+        )
         .call()
     {
         Ok(r) => r,

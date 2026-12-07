@@ -34,7 +34,9 @@ fn main() -> eframe::Result<()> {
                 let safe_w = (monitor_size.x * 0.88).max(720.0);
                 let safe_h = (monitor_size.y * 0.86).max(460.0);
                 cc.egui_ctx
-                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(safe_w, safe_h)));
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        safe_w, safe_h,
+                    )));
             }
             Ok(Box::new(MRSeeApp::new(&cc.egui_ctx)))
         }),

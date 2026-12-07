@@ -1,10 +1,10 @@
-use crate::codecs::{check_codecs, CodecStatus};
+use crate::codecs::{CodecStatus, check_codecs};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -186,7 +186,6 @@ impl VideoSession {
                 .spawn()
             {
                 self.audio_child = Some(child);
-                return;
             }
         } else {
             let mut args = vec![
@@ -234,13 +233,13 @@ impl VideoSession {
         self.stop_audio_process();
 
         // Mata inmediatamente el proceso ffmpeg activo para desbloquear cualquier read()
-        if let Ok(mut guard) = self.shared.ffmpeg_child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
+        if let Ok(mut guard) = self.shared.ffmpeg_child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
         // Libera de inmediato cualquier frame retenido en RAM
         if let Ok(mut frame_guard) = self.shared.latest_frame.lock() {
@@ -314,18 +313,17 @@ impl VideoSession {
         let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.25);
         self.last_tick = now;
 
-        if self.duration_secs <= 0.0 {
-            if let Ok(d) = self.shared.duration_secs.lock() {
-                if *d > 0.0 {
-                    self.duration_secs = *d;
-                }
-            }
+        if self.duration_secs <= 0.0
+            && let Ok(d) = self.shared.duration_secs.lock()
+            && *d > 0.0
+        {
+            self.duration_secs = *d;
         }
 
-        if let Ok(st) = self.shared.status_detail.lock() {
-            if !st.is_empty() {
-                self.status_detail = st.clone();
-            }
+        if let Ok(st) = self.shared.status_detail.lock()
+            && !st.is_empty()
+        {
+            self.status_detail = st.clone();
         }
 
         let latest = self
@@ -507,11 +505,11 @@ fn run_decode_loop(
             }
         }
 
-        if let Ok(mut guard) = shared.ffmpeg_child.lock() {
-            if let Some(mut c) = guard.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
+        if let Ok(mut guard) = shared.ffmpeg_child.lock()
+            && let Some(mut c) = guard.take()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
         }
 
         if looping && !cancel.load(Ordering::SeqCst) {
@@ -594,7 +592,10 @@ fn probe_duration(path: &Path, ffprobe_bin: &str) -> Option<f64> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().ok()
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
 }
 
 fn probe_scaled_dims(path: &Path, ffprobe_bin: &str) -> Option<(usize, usize)> {
@@ -622,11 +623,11 @@ fn probe_scaled_dims(path: &Path, ffprobe_bin: &str) -> Option<(usize, usize)> {
         if orig_w > 0.0 && orig_h > 0.0 {
             let target_w = 854.0_f64.min(orig_w);
             let mut target_h = ((orig_h * target_w) / orig_w).round() as usize;
-            if target_h % 2 != 0 {
+            if !target_h.is_multiple_of(2) {
                 target_h += 1;
             }
             let mut final_w = target_w.round() as usize;
-            if final_w % 2 != 0 {
+            if !final_w.is_multiple_of(2) {
                 final_w += 1;
             }
             return Some((final_w.max(2), target_h.max(2)));
@@ -663,28 +664,12 @@ fn command_exists(cmd: &str) -> bool {
 
     #[cfg(not(target_os = "windows"))]
     {
-        if Command::new("which")
+        Command::new("which")
             .arg(cmd)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
-        {
-            return true;
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let mac_paths = [
-                format!("/opt/homebrew/bin/{cmd}"),
-                format!("/usr/local/bin/{cmd}"),
-                format!("/Applications/VLC.app/Contents/MacOS/{cmd}"),
-            ];
-            return mac_paths.iter().any(|p| Path::new(p).exists());
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        false
     }
 }

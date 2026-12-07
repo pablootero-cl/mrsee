@@ -36,11 +36,7 @@ fn install_linux(exe_path: &Path) {
     let desktop_dir = {
         let es_dir = home.join("Escritorio");
         let en_dir = home.join("Desktop");
-        if es_dir.exists() {
-            es_dir
-        } else {
-            en_dir
-        }
+        if es_dir.exists() { es_dir } else { en_dir }
     };
 
     let icon_dest = icons_dir.join("mrsee.png");

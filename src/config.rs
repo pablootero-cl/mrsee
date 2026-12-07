@@ -79,22 +79,20 @@ impl AppConfig {
 
         #[cfg(target_os = "macos")]
         {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|p| {
-                    p.join("Library")
-                        .join("Application Support")
-                        .join("MRSee")
-                        .join("config.json")
-                })
+            std::env::var_os("HOME").map(PathBuf::from).map(|p| {
+                p.join("Library")
+                    .join("Application Support")
+                    .join("MRSee")
+                    .join("config.json")
+            })
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
-            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-                if !xdg.is_empty() {
-                    return Some(PathBuf::from(xdg).join("mrsee").join("config.json"));
-                }
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+                && !xdg.is_empty()
+            {
+                return Some(PathBuf::from(xdg).join("mrsee").join("config.json"));
             }
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -116,16 +114,16 @@ impl AppConfig {
         let Some(path) = Self::config_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            if let Ok(mut file) = File::create(&path) {
-                let _ = file.write_all(json.as_bytes());
-                let _ = file.sync_all();
-            }
+        if let Ok(json) = serde_json::to_string_pretty(self)
+            && let Ok(mut file) = File::create(&path)
+        {
+            let _ = file.write_all(json.as_bytes());
+            let _ = file.sync_all();
         }
     }
 }
