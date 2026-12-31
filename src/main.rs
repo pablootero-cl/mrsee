@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_engine;
+mod bg_engine;
 mod codecs;
 mod config;
 mod desktop_integration;
@@ -17,6 +18,23 @@ use ui::MRSeeApp;
 
 fn main() -> eframe::Result<()> {
     desktop_integration::ensure_desktop_integration();
+
+    // «Abrir con…» / MIME: el gestor de archivos pasa la ruta (argv[1])
+    // o una URI file:// (con «%20» para espacios).
+    let initial_file = std::env::args().skip(1).find_map(|a| {
+        let raw = if let Some(rest) = a.strip_prefix("file://") {
+            // file:///ruta → /ruta · file://localhost/ruta → /ruta
+            let path = match rest.split_once('/') {
+                Some((_, p)) => p,
+                None => "",
+            };
+            percent_decode(&format!("/{path}"))
+        } else {
+            a
+        };
+        let p = std::path::PathBuf::from(&raw);
+        p.is_file().then_some(p)
+    });
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -38,7 +56,31 @@ fn main() -> eframe::Result<()> {
                         safe_w, safe_h,
                     )));
             }
-            Ok(Box::new(MRSeeApp::new(&cc.egui_ctx)))
+            let mut app = MRSeeApp::new(&cc.egui_ctx);
+            if let Some(file) = initial_file {
+                app.open_path(file, &cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     )
+}
+
+/// Decodifica escapes «%XX» mínimo (para URIs file:// con espacios etc.).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

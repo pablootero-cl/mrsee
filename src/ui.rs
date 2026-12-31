@@ -1,4 +1,5 @@
 use crate::audio_engine::{AudioSession, CANDLE_COUNT, SPECTRUM_BANDS};
+use crate::bg_engine::{self, BgDeps, BgPhase};
 use crate::codecs::{self, CodecStatus};
 use crate::config::{AppConfig, AppTheme, Language};
 use crate::i18n::tr;
@@ -7,16 +8,18 @@ use crate::levels::{
     show_levels_window,
 };
 use crate::media_scanner::{MediaEntry, MediaKind, scan_directory};
-use crate::photo_engine::PhotoSession;
+use crate::photo_engine::{PhotoSession, SaveOptions};
 use crate::updater::{self, UpdatePhase, Updater};
 use crate::video_engine::VideoSession;
 use egui::{
     Color32, ColorImage, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText, Rounding,
     Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
-use image::{DynamicImage, GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Luma};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AudioVisualizerMode {
@@ -76,6 +79,27 @@ pub struct MRSeeApp {
     pub levels_histogram: [u32; 256],
     pub levels_preview_source: Option<DynamicImage>,
     pub levels_preview_texture: Option<TextureHandle>,
+
+    // Guardar como — nivel de compresión (JPEG / PNG)
+    pub show_compress_modal: bool,
+    pub compress_target: PathBuf,
+    pub compress_format: ImageFormat,
+    pub compress_custom: bool,
+    pub jpeg_quality: u8,
+    pub png_level: u8,
+
+    // Quitar fondo: RMBG-1.4 incrustado + dylib ONNX Runtime detectada
+    pub show_bg_modal: bool,
+    pub bg_deps: BgDeps,
+    pub bg_alpha: Option<ImageBuffer<Luma<u8>, Vec<u8>>>,
+    pub bg_result: Arc<Mutex<Option<bg_engine::BgResult>>>,
+    pub bg_texture: Option<TextureHandle>,
+    pub bg_dirty: bool,
+    pub bg_busy: bool,
+    pub bg_color: Color32,
+    pub bg_transparent: bool,
+    /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
+    pub bg_thread_alive: Arc<AtomicBool>,
 }
 
 impl MRSeeApp {
@@ -135,6 +159,22 @@ impl MRSeeApp {
             levels_histogram: [0u32; 256],
             levels_preview_source: None,
             levels_preview_texture: None,
+            show_compress_modal: false,
+            compress_target: PathBuf::new(),
+            compress_format: ImageFormat::Png,
+            compress_custom: false,
+            jpeg_quality: 100,
+            png_level: 6,
+            show_bg_modal: false,
+            bg_deps: BgDeps::new(),
+            bg_alpha: None,
+            bg_result: Arc::new(Mutex::new(None)),
+            bg_texture: None,
+            bg_dirty: false,
+            bg_busy: false,
+            bg_color: Color32::from_rgb(56, 189, 248),
+            bg_transparent: true,
+            bg_thread_alive: Arc::new(AtomicBool::new(false)),
         };
         app.reload_dir(start_dir, ctx);
         app
@@ -353,8 +393,20 @@ impl MRSeeApp {
         Ok(())
     }
 
+    /// Abre un archivo pasado por línea de comandos («Abrir con…» / MIME).
+    /// Carga la carpeta contenedora y selecciona el archivo solicitado.
+    pub fn open_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if let Some(dir) = path.parent() {
+            self.reload_dir(dir.to_path_buf(), ctx);
+        }
+        if let Some(idx) = self.files.iter().position(|f| f.path == path) {
+            self.select_index(idx, ctx);
+        }
+    }
+
     pub fn reload_dir(&mut self, dir: PathBuf, ctx: &egui::Context) {
         self.clear_active_media();
+        self.reset_bg_state();
         self.show_resize_panel = false;
         self.show_crop_panel = false;
         self.show_rename_modal = false;
@@ -375,11 +427,22 @@ impl MRSeeApp {
         }
     }
 
+    /// Limpia el estado de «Quitar fondo» al cambiar de medio: el alpha
+    /// guardado pertenece a la foto anterior, no a la nueva.
+    fn reset_bg_state(&mut self) {
+        self.bg_alpha = None;
+        self.bg_busy = false;
+        self.bg_texture = None;
+        self.bg_dirty = false;
+        *self.bg_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn select_index(&mut self, idx: usize, ctx: &egui::Context) {
         if idx >= self.files.len() {
             return;
         }
         self.clear_active_media();
+        self.reset_bg_state();
         self.show_resize_panel = false;
         self.show_crop_panel = false;
         self.show_rename_modal = false;
@@ -445,7 +508,9 @@ impl MRSeeApp {
             || self.show_codec_modal
             || self.show_rename_modal
             || self.show_delete_confirm
-            || self.show_update_modal;
+            || self.show_update_modal
+            || self.show_compress_modal
+            || self.show_bg_modal;
 
         // Atajo Ctrl + L exclusivo para vista de imagen
         if handle_levels_shortcut(
@@ -471,6 +536,10 @@ impl MRSeeApp {
                     self.show_delete_confirm = false;
                 } else if self.show_rename_modal {
                     self.show_rename_modal = false;
+                } else if self.show_compress_modal {
+                    self.show_compress_modal = false;
+                } else if self.show_bg_modal {
+                    self.show_bg_modal = false;
                 } else if self.show_codec_modal {
                     self.show_codec_modal = false;
                 } else if self.show_update_modal {
@@ -504,6 +573,18 @@ impl MRSeeApp {
             }
             if i.key_pressed(egui::Key::Space) && !modal_open {
                 action_toggle_play = true;
+            }
+            // Atajo Ctrl+B: quitar fondo
+            if i.key_pressed(egui::Key::B)
+                && i.modifiers.command
+                && !modal_open
+                && self.photo.is_some()
+            {
+                self.show_bg_modal = true;
+                if matches!(self.bg_deps.phase(), BgPhase::Idle) {
+                    self.bg_deps.check();
+                }
+                self.bg_dirty = true;
             }
         });
 
@@ -592,7 +673,7 @@ impl eframe::App for MRSeeApp {
         let mut need_sync_inputs = false;
         let mut need_close_crop = false;
         let mut need_close_resize = false;
-        let mut open_levels_requested = false;
+        let open_levels_requested = false;
         let mut close_levels_requested = false;
         let mut new_theme_selected: Option<AppTheme> = None;
         let mut new_lang_selected: Option<Language> = None;
@@ -629,27 +710,9 @@ impl eframe::App for MRSeeApp {
                         ui.separator();
 
                         // Herramientas de imagen y guardado EXCLUSIVAS cuando hay una imagen activa
+                        // (espejo, girar, redimensionar y niveles viven en el menú
+                        // contextual del clic derecho sobre la foto)
                         if let Some(photo) = &mut self.photo {
-                            if ui.button(format!("↻ {}", t.rotate_90)).clicked() {
-                                photo.rotate_90(ctx);
-                                need_sync_inputs = true;
-                                close_levels_requested = true;
-                                self.status_msg = t.rotate_90.to_string();
-                            }
-                            if ui.button(format!("⇄ {}", t.flip_h)).clicked() {
-                                photo.flip_horizontal(ctx);
-                                close_levels_requested = true;
-                                self.status_msg = t.flip_h.to_string();
-                            }
-                            if ui.button(format!("📐 {}", t.resize)).clicked() {
-                                self.show_resize_panel = !self.show_resize_panel;
-                                if self.show_resize_panel {
-                                    self.show_crop_panel = false;
-                                    close_levels_requested = true;
-                                    self.drag_start_pos = None;
-                                    self.drag_current_pos = None;
-                                }
-                            }
                             if ui.button(format!("✂ {}", t.crop)).clicked() {
                                 self.show_crop_panel = !self.show_crop_panel;
                                 if self.show_crop_panel {
@@ -661,16 +724,6 @@ impl eframe::App for MRSeeApp {
                                 } else {
                                     self.drag_start_pos = None;
                                     self.drag_current_pos = None;
-                                }
-                            }
-                            if ui
-                                .selectable_label(self.levels_state.open, format!("🎚 {}", t.levels))
-                                .clicked()
-                            {
-                                if self.levels_state.open {
-                                    close_levels_requested = true;
-                                } else {
-                                    open_levels_requested = true;
                                 }
                             }
                             if ui.button(format!("💾 {}", t.save)).clicked() {
@@ -707,9 +760,38 @@ impl eframe::App for MRSeeApp {
                                         Some("gif") => Some(ImageFormat::Gif),
                                         _ => Some(ImageFormat::Png),
                                     };
-                                    match photo.save_as(&path, fallback) {
-                                        Ok(_) => self.status_msg = format!("{}", path.display()),
-                                        Err(e) => self.status_msg = e,
+                                    let format = ImageFormat::from_path(&path)
+                                        .ok()
+                                        .or(fallback)
+                                        .unwrap_or(ImageFormat::Png);
+
+                                    match format {
+                                        // Formatos con nivel de compresión: mostrar modal
+                                        ImageFormat::Jpeg => {
+                                            self.compress_target = path;
+                                            self.compress_format = format;
+                                            self.compress_custom = false; // modo por defecto: tradicional
+                                            self.jpeg_quality = 95; // preset «Alta»
+                                            self.show_compress_modal = true;
+                                        }
+                                        ImageFormat::Png => {
+                                            self.compress_target = path;
+                                            self.compress_format = format;
+                                            self.compress_custom = false; // modo por defecto: tradicional
+                                            self.png_level = 6; // preset «Óptimo»
+                                            self.show_compress_modal = true;
+                                        }
+                                        // Resto: grabado tradicional (WebP lossless, GIF, BMP)
+                                        _ => match photo.save_as(&path, fallback) {
+                                            Ok(_) => {
+                                                self.status_msg = format!(
+                                                    "{} — {}",
+                                                    path.display(),
+                                                    t.traditional_note
+                                                )
+                                            }
+                                            Err(e) => self.status_msg = e,
+                                        },
                                     }
                                 }
                             }
@@ -1004,6 +1086,10 @@ impl eframe::App for MRSeeApp {
 
         let mut open_rename_dialog = false;
         let mut open_delete_dialog = false;
+        let mut action_mirror = false;
+        let mut action_rotate = false;
+        let mut action_levels_open = false;
+        let mut action_levels_close = false;
 
         if !self.fullscreen {
             egui::TopBottomPanel::bottom("bottom_status_bar")
@@ -1079,6 +1165,53 @@ impl eframe::App for MRSeeApp {
                                 self.drag_current_pos = None;
                                 ui.close_menu();
                             }
+
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("🧰 {}", t.tools_basic))
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            if ui.button(format!("⇄ {}", t.flip_h)).clicked() {
+                                action_mirror = true;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("↻ {}", t.rotate_90)).clicked() {
+                                action_rotate = true;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("📐 {}", t.resize)).clicked() {
+                                self.show_resize_panel = true;
+                                self.show_crop_panel = false;
+                                action_levels_close = true;
+                                self.drag_start_pos = None;
+                                self.drag_current_pos = None;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("🎚 {}", t.levels)).clicked() {
+                                if self.levels_state.open {
+                                    action_levels_close = true;
+                                } else {
+                                    action_levels_open = true;
+                                }
+                                ui.close_menu();
+                            }
+
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("🤖 {}", t.tools_ai))
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            if ui.button(format!("🎭 {}", t.remove_bg)).clicked() {
+                                self.show_bg_modal = true;
+                                if matches!(self.bg_deps.phase(), BgPhase::Idle) {
+                                    self.bg_deps.check();
+                                }
+                                self.bg_dirty = true;
+                                ui.close_menu();
+                            }
+
                             ui.separator();
                             if ui.button("✏ Renombrar imagen").clicked() {
                                 self.rename_input = photo
@@ -1396,6 +1529,33 @@ impl eframe::App for MRSeeApp {
             }
         } else if self.levels_state.open {
             self.reset_levels_session();
+        }
+
+        // Acciones del menú contextual: se aplican aquí (tras el CentralPanel)
+        // con efecto directo, porque los flags de la barra ya se consumieron.
+        if action_levels_open && self.photo.is_some() {
+            self.show_resize_panel = false;
+            self.show_crop_panel = false;
+            self.drag_start_pos = None;
+            self.drag_current_pos = None;
+            self.levels_state.open = true;
+            self.prepare_levels_for_photo(ctx);
+        }
+        if action_levels_close {
+            self.reset_levels_session();
+        }
+        if action_mirror || action_rotate {
+            if action_mirror && let Some(photo) = &mut self.photo {
+                photo.flip_horizontal(ctx);
+                self.status_msg = t.flip_h.to_string();
+            }
+            if action_rotate && let Some(photo) = &mut self.photo {
+                photo.rotate_90(ctx);
+                self.drag_start_pos = None;
+                self.drag_current_pos = None;
+            }
+            self.reset_levels_session();
+            self.sync_edit_inputs_from_photo();
         }
 
         if open_rename_dialog {
@@ -1802,6 +1962,468 @@ impl eframe::App for MRSeeApp {
                 });
             if close_about {
                 self.show_about = false;
+            }
+        }
+
+        // Modal de compresión para «Guardar como» (JPEG / PNG)
+        if self.show_compress_modal {
+            if self.photo.is_none() {
+                self.show_compress_modal = false;
+            } else {
+                let is_jpeg = self.compress_format == ImageFormat::Jpeg;
+                let fmt_name = if is_jpeg { "JPEG" } else { "PNG" };
+                let target_name = self
+                    .compress_target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+
+                let mut do_save = false;
+                let mut cancel = false;
+
+                let modal_height = if self.compress_custom {
+                    if is_jpeg { 385.0 } else { 320.0 }
+                } else if is_jpeg {
+                    295.0
+                } else {
+                    250.0
+                };
+
+                egui::Window::new(format!("🗜 {} — {fmt_name}", t.save_as))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .fixed_size(Vec2::new(480.0, modal_height))
+                    .show(ctx, |ui| {
+                        ui.label(
+                            RichText::new(format!("{}: {fmt_name} — {target_name}", t.compression))
+                                .strong()
+                                .color(heading_color),
+                        );
+                        ui.add_space(4.0);
+
+                        // Modo de grabado: tradicional o compresión personalizada
+                        if ui
+                            .selectable_label(
+                                !self.compress_custom,
+                                format!("📦 {}", t.mode_traditional),
+                            )
+                            .clicked()
+                        {
+                            self.compress_custom = false;
+                        }
+                        if ui
+                            .selectable_label(self.compress_custom, format!("🗜 {}", t.mode_custom))
+                            .clicked()
+                        {
+                            self.compress_custom = true;
+                        }
+                        ui.add_space(6.0);
+
+                        if self.compress_custom {
+                            if is_jpeg {
+                                ui.label(RichText::new(t.quality_note).small().color(muted_color));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(t.quality).color(heading_color));
+                                let presets: [(&str, u8); 4] = [
+                                    (t.preset_lossless, 100),
+                                    (t.preset_high, 95),
+                                    (t.preset_medium, 85),
+                                    (t.preset_low, 70),
+                                ];
+                                ui.horizontal_wrapped(|ui| {
+                                    for (label, value) in presets {
+                                        if ui
+                                            .selectable_label(
+                                                self.jpeg_quality == value,
+                                                format!("{label} ({value})"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.jpeg_quality = value;
+                                        }
+                                    }
+                                });
+                                let mut q = self.jpeg_quality as f32;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut q, 1.0..=100.0)
+                                            .text(t.quality)
+                                            .show_value(true),
+                                    )
+                                    .changed()
+                                {
+                                    self.jpeg_quality = q.round().clamp(1.0, 100.0) as u8;
+                                }
+                            } else {
+                                ui.label(RichText::new(t.png_note).small().color(muted_color));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(t.compression_level).color(heading_color));
+                                let presets: [(&str, u8); 3] =
+                                    [(t.preset_optimal, 6), (t.preset_max, 9), (t.preset_fast, 1)];
+                                ui.horizontal_wrapped(|ui| {
+                                    for (label, value) in presets {
+                                        if ui
+                                            .selectable_label(
+                                                self.png_level == value,
+                                                format!("{label} ({value})"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.png_level = value;
+                                        }
+                                    }
+                                });
+                                let mut lvl = self.png_level as f32;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut lvl, 1.0..=9.0)
+                                            .text(t.compression_level)
+                                            .show_value(true),
+                                    )
+                                    .changed()
+                                {
+                                    self.png_level = lvl.round().clamp(1.0, 9.0) as u8;
+                                }
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(t.mode_traditional_note)
+                                    .small()
+                                    .color(muted_color),
+                            );
+                        }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button(format!("💾 {}", t.save)).clicked() {
+                                do_save = true;
+                            }
+                            if ui.button(t.cancel).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+
+                if do_save {
+                    let options = if self.compress_custom {
+                        SaveOptions {
+                            jpeg_quality: if is_jpeg {
+                                Some(self.jpeg_quality)
+                            } else {
+                                None
+                            },
+                            png_level: if is_jpeg { None } else { Some(self.png_level) },
+                        }
+                    } else {
+                        // Grabado tradicional: JPEG 95 / PNG nivel 6
+                        SaveOptions::default()
+                    };
+                    let target = self.compress_target.clone();
+                    let format = self.compress_format;
+                    if let Some(photo) = &mut self.photo {
+                        match photo.save_as_with_options(&target, Some(format), options) {
+                            Ok(_) => self.status_msg = format!("{}", target.display()),
+                            Err(e) => self.status_msg = e,
+                        }
+                    }
+                    self.show_compress_modal = false;
+                }
+                if cancel {
+                    self.show_compress_modal = false;
+                }
+            }
+        }
+
+        // Modal «Quitar fondo» — RMBG-1.4 incrustado + ONNX Runtime
+        if self.show_bg_modal {
+            if self.photo.is_none() {
+                self.show_bg_modal = false;
+            } else {
+                let source = self.photo.as_ref().map(|p| p.image.clone());
+                let prev_transparent = self.bg_transparent;
+
+                // Recoger el resultado de la inferencia en segundo plano.
+                // Si el hilo murió sin dejar resultado (pánico), libera el
+                // estado para poder reintentar en vez de quedarse colgado.
+                if let Some(r) = self.bg_result.lock().unwrap().take() {
+                    self.bg_busy = false;
+                    match r {
+                        Ok(alpha) => {
+                            self.bg_alpha = Some(alpha);
+                            self.bg_dirty = true;
+                            self.status_msg = t.bg_done.to_string();
+                        }
+                        Err(e) => self.status_msg = e,
+                    }
+                } else if self.bg_busy && !self.bg_thread_alive.load(Ordering::Relaxed) {
+                    self.bg_busy = false;
+                }
+
+                // Reconstruir la textura de previsualización si cambió algo.
+                if self.bg_dirty
+                    && let Some(src) = &source
+                {
+                    let composed = match &self.bg_alpha {
+                        Some(alpha) if self.bg_transparent => {
+                            bg_engine::compose_checker(src, alpha, 16)
+                        }
+                        Some(alpha) => {
+                            let c = self.bg_color.to_array();
+                            bg_engine::compose(src, alpha, Some([c[0], c[1], c[2]]))
+                        }
+                        None => src.to_rgba8(),
+                    };
+                    let color_image = ColorImage {
+                        size: [composed.width() as usize, composed.height() as usize],
+                        pixels: composed
+                            .pixels()
+                            .map(|p| {
+                                Color32::from_rgba_unmultiplied(p.0[0], p.0[1], p.0[2], p.0[3])
+                            })
+                            .collect(),
+                    };
+                    self.bg_texture =
+                        Some(ctx.load_texture("bg_preview", color_image, TextureOptions::LINEAR));
+                    self.bg_dirty = false;
+                }
+
+                let mut do_run = false;
+                let mut do_restore = false;
+                let mut do_save = false;
+                let mut close_bg = false;
+                let mut do_install = false;
+                let mut do_update_model = false;
+                let mut color_changed = false;
+
+                egui::Window::new(format!("🎭 {}", t.remove_bg))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .default_width(560.0)
+                    // «X» nativa en la esquina superior derecha.
+                    .open(&mut self.show_bg_modal)
+                    .show(ctx, |ui| {
+                        let phase = self.bg_deps.phase();
+                        match phase {
+                            BgPhase::Missing { need_ort } => {
+                                let _ = need_ort; // el modelo siempre va incrustado
+                                ui.label(
+                                    RichText::new(t.bg_need_ort).strong().color(heading_color),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "ONNX Runtime {} · ~13 MB · 100% CPU",
+                                        bg_engine::ORT_VERSION
+                                    ))
+                                    .small()
+                                    .color(muted_color),
+                                );
+                                ui.add_space(8.0);
+                                if ui.button(format!("⬇ {}", t.bg_install)).clicked() {
+                                    do_install = true;
+                                }
+                            }
+                            BgPhase::Downloading {
+                                item,
+                                received,
+                                total,
+                            } => {
+                                ui.label(
+                                    RichText::new(format!("{} {item}…", t.bg_downloading))
+                                        .strong()
+                                        .color(heading_color),
+                                );
+                                ui.add_space(6.0);
+                                let frac = if total > 0 {
+                                    received as f32 / total as f32
+                                } else {
+                                    0.0
+                                };
+                                ui.add(egui::ProgressBar::new(frac).text(if total > 0 {
+                                    format!(
+                                        "{:.1} MB / {:.1} MB",
+                                        received as f64 / 1e6,
+                                        total as f64 / 1e6
+                                    )
+                                } else {
+                                    format!("{:.1} MB", received as f64 / 1e6)
+                                }));
+                            }
+                            BgPhase::Extracting(item) => {
+                                ui.label(
+                                    RichText::new(format!("{} {item}…", t.bg_extracting))
+                                        .strong()
+                                        .color(heading_color),
+                                );
+                                ui.add_space(6.0);
+                                ui.spinner();
+                            }
+                            BgPhase::Checking | BgPhase::Idle => {
+                                ui.label(RichText::new(t.bg_checking).color(muted_color));
+                                ui.add_space(6.0);
+                                ui.spinner();
+                            }
+                            BgPhase::Error(e) => {
+                                ui.label(RichText::new(&e).color(heading_color));
+                                ui.add_space(6.0);
+                                if ui.button(format!("🔁 {}", t.bg_install)).clicked() {
+                                    do_install = true;
+                                }
+                            }
+                            BgPhase::Ready { ort, model } => {
+                                if let Some(tex) = &self.bg_texture {
+                                    ui.add(
+                                        egui::Image::from_texture((tex.id(), tex.size_vec2()))
+                                            .max_size(Vec2::new(520.0, 360.0)),
+                                    );
+                                }
+                                if self.bg_busy {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(RichText::new(t.bg_busy).color(muted_color));
+                                    });
+                                }
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .color_edit_button_srgba(&mut self.bg_color)
+                                        .on_hover_text(t.bg_color)
+                                        .changed()
+                                    {
+                                        color_changed = true;
+                                    }
+                                    ui.checkbox(&mut self.bg_transparent, t.bg_transparent);
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button(format!("✨ {}", t.bg_run)).clicked()
+                                        && !self.bg_busy
+                                    {
+                                        do_run = true;
+                                    }
+                                    if ui.button(format!("↩ {}", t.bg_restore)).clicked() {
+                                        do_restore = true;
+                                    }
+                                    if ui.button(format!("💾 {}", t.save)).clicked() {
+                                        do_save = true;
+                                    }
+                                    if ui.button(format!("✖ {}", t.close)).clicked() {
+                                        close_bg = true;
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .button(format!("⬇ {}", t.bg_update_model))
+                                                .clicked()
+                                            {
+                                                do_update_model = true;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("{} {model}", t.bg_model_origin))
+                                        .small()
+                                        .color(muted_color),
+                                );
+                                ui.label(
+                                    RichText::new(format!("ONNX Runtime: {ort}"))
+                                        .small()
+                                        .color(muted_color),
+                                );
+                                ui.label(RichText::new(t.bg_alpha_note).small().color(muted_color));
+                            }
+                        }
+                    });
+
+                if close_bg {
+                    self.show_bg_modal = false;
+                }
+
+                if color_changed || self.bg_transparent != prev_transparent {
+                    self.bg_dirty = true;
+                }
+                if do_restore {
+                    self.bg_alpha = None;
+                    self.bg_dirty = true;
+                }
+                if do_run && let Some(src) = &source {
+                    bg_engine::ensure_ort_env();
+                    self.bg_busy = true;
+                    self.bg_thread_alive.store(true, Ordering::Relaxed);
+                    *self.bg_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    let res_arc = Arc::clone(&self.bg_result);
+                    let alive = Arc::clone(&self.bg_thread_alive);
+                    let ctx2 = ctx.clone();
+                    let src2 = src.clone();
+                    std::thread::spawn(move || {
+                        /// Marca el hilo como muerto al salir — también si
+                        /// hay pánico, para que la UI pueda reintentar.
+                        struct ThreadGuard(Arc<AtomicBool>);
+                        impl Drop for ThreadGuard {
+                            fn drop(&mut self) {
+                                self.0.store(false, Ordering::Relaxed);
+                            }
+                        }
+                        let _guard = ThreadGuard(alive);
+                        let r = bg_engine::remove_background(&src2);
+                        *res_arc.lock().unwrap() = Some(r);
+                        ctx2.request_repaint();
+                    });
+                }
+                if do_install {
+                    self.bg_deps.install_async(ctx.clone());
+                }
+                if do_update_model {
+                    self.bg_deps.update_model_async(ctx.clone());
+                }
+                if do_save && let Some(photo) = &self.photo {
+                    let stem = photo
+                        .source_path
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "imagen".to_string());
+                    let picked = rfd::FileDialog::new()
+                        .set_file_name(format!("{stem}.png"))
+                        .add_filter("PNG (*.png)", &["png"])
+                        .add_filter("WEBP (*.webp)", &["webp"])
+                        .add_filter("JPEG (*.jpg, *.jpeg)", &["jpg", "jpeg"])
+                        .save_file();
+                    if let Some(path) = picked {
+                        let ext = path
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        let c = self.bg_color.to_array();
+                        let composed = match &self.bg_alpha {
+                            Some(alpha)
+                                if self.bg_transparent && (ext == "png" || ext == "webp") =>
+                            {
+                                bg_engine::compose(&photo.image, alpha, None)
+                            }
+                            Some(alpha) => {
+                                bg_engine::compose(&photo.image, alpha, Some([c[0], c[1], c[2]]))
+                            }
+                            None => photo.image.to_rgba8(),
+                        };
+                        let fmt = match ext.as_str() {
+                            "webp" => ImageFormat::WebP,
+                            "jpg" | "jpeg" => ImageFormat::Jpeg,
+                            _ => ImageFormat::Png,
+                        };
+                        let img = DynamicImage::ImageRgba8(composed);
+                        match img.save_with_format(&path, fmt) {
+                            Ok(_) => self.status_msg = format!("{}", path.display()),
+                            Err(e) => self.status_msg = e.to_string(),
+                        }
+                    }
+                }
             }
         }
     }

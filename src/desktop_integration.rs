@@ -42,7 +42,7 @@ fn install_linux(exe_path: &Path) {
     let icon_dest = icons_dir.join("mrsee.png");
     let menu_launcher = apps_dir.join("mrsee.desktop");
     let desktop_launcher = desktop_dir.join("MRSee.desktop");
-    let marker_file = marker_dir.join(".desktop_integration_v2");
+    let marker_file = marker_dir.join(".desktop_integration_v3");
 
     if marker_file.exists() && icon_dest.exists() && menu_launcher.exists() {
         return;
@@ -62,7 +62,7 @@ fn install_linux(exe_path: &Path) {
          Type=Application\n\
          Name=MRSee\n\
          Comment=Media RAM See - Private RAM image and video viewer\n\
-         Exec=\"{}\"\n\
+         Exec=\"{}\" %f\n\
          Icon={}\n\
          Terminal=false\n\
          Categories=Graphics;AudioVideo;Viewer;\n\
@@ -177,7 +177,7 @@ fn install_macos(exe_path: &Path) {
     let support_dir = home.join("Library/Application Support/MRSee");
     let apps_dir = home.join("Applications");
     let desktop_dir = home.join("Desktop");
-    let marker_file = support_dir.join(".desktop_integration_v2");
+    let marker_file = support_dir.join(".desktop_integration_v3");
 
     if marker_file.exists() {
         return;
