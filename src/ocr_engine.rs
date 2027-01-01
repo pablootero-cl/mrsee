@@ -287,15 +287,17 @@ pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
         }
         eprintln!("DEBUG orig profile per row ({ow}x{oh}): {oprof:?}");
     }
-    eprintln!(
-        "DEBUG det: dw={dw} dh={dh} ph={ph} pw={pw} boxes={:?}",
-        boxes.len()
-    );
-    let mut maxp = 0f32;
-    for i in 0..ph * pw {
-        maxp = maxp.max(probs[[0, 0, i / pw, i % pw]]);
+    if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
+        eprintln!(
+            "DEBUG det: dw={dw} dh={dh} ph={ph} pw={pw} boxes={:?}",
+            boxes.len()
+        );
+        let mut maxp = 0f32;
+        for i in 0..ph * pw {
+            maxp = maxp.max(probs[[0, 0, i / pw, i % pw]]);
+        }
+        eprintln!("DEBUG prob max = {maxp}");
     }
-    eprintln!("DEBUG prob max = {maxp}");
 
     // ── Recognición por línea ─────────────────────────────────────────────
     let d = dict();
@@ -322,107 +324,145 @@ pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
         if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
             let _ = crop.save("/tmp/ocr_crop.png");
         }
-        let rw = ((cw as f32 * REC_HEIGHT as f32 / ch as f32)
-            .round()
-            .clamp(4.0, 1600.0)) as u32;
-        let line_img = image::imageops::resize(&crop, rw, REC_HEIGHT, FilterType::Triangle);
-        if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
-            let _ = line_img.save("/tmp/ocr_line.png");
-        }
-
-        let mut input = Array::zeros((1, 3, REC_HEIGHT as usize, rw as usize));
-        for y in 0..REC_HEIGHT {
-            for x in 0..rw {
-                let p = line_img.get_pixel(x, y).0;
-                input[[0, 0, y as usize, x as usize]] = (p[0] as f32 - 127.5) / 127.5;
-                input[[0, 1, y as usize, x as usize]] = (p[1] as f32 - 127.5) / 127.5;
-                input[[0, 2, y as usize, x as usize]] = (p[2] as f32 - 127.5) / 127.5;
-            }
-        }
-        let in_name = rec
-            .inputs()
-            .first()
-            .map(|i| i.name())
-            .unwrap_or("x")
-            .to_string();
-        let out_name = rec
-            .outputs()
-            .first()
-            .map(|o| o.name())
-            .unwrap_or("y")
-            .to_string();
-        let tensor = TensorRef::from_array_view(input.view())
-            .map_err(|e| format!("Error creando el tensor de reconocimiento: {e}"))?;
-        let outputs = rec
-            .run(inputs![in_name.as_str() => tensor])
-            .map_err(|e| format!("Error en el reconocimiento: {e}"))?;
-        let logits = outputs[out_name.as_str()]
-            .try_extract_array::<f32>()
-            .map_err(|e| format!("Error leyendo la salida del reconocedor: {e}"))?;
-
-        // CTC greedy: blank = 0, sin repeticiones consecutivas.
-        let t = logits.shape()[1];
-        let vocab = logits.shape()[2];
-        if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
-            eprintln!(
-                "DEBUG rec logits: shape={:?} t={t} vocab={vocab}",
-                logits.shape()
-            );
-            let sx = (rw / 2).max(0);
-            eprintln!(
-                "DEBUG tensor sample: {:?} pixel {:?}",
-                input[[0, 0, 24, sx as usize]],
-                line_img.get_pixel(sx, 24).0
-            );
-        }
-        if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
-            for step in [0usize, t / 2, t - 1] {
-                let mut pairs: Vec<(usize, f32)> =
-                    (0..vocab).map(|v| (v, logits[[0, step, v]])).collect();
-                pairs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-                eprintln!(
-                    "DEBUG step {step}: top5={:?}",
-                    pairs
-                        .iter()
-                        .take(5)
-                        .map(|(v, p)| (d.get(*v).map(|s| s.as_str()).unwrap_or("?"), *p))
-                        .collect::<Vec<_>>()
-                );
-            }
-            let mean: f32 = input.iter().sum::<f32>() / input.len().max(1) as f32;
-            eprintln!("DEBUG tensor mean={mean}");
-        }
-        let mut text = String::new();
-        let mut last = usize::MAX;
-        let mut score_sum = 0.0f64;
-        let mut score_n = 0u32;
-        for step in 0..t {
-            let mut best = 0usize;
-            let mut best_p = f32::MIN;
-            for v in 0..vocab {
-                let p = logits[[0, step, v]];
-                if p > best_p {
-                    best_p = p;
-                    best = v;
+        // ── Segmentación de palabras: un hueco de columnas sin tinta
+        //    ≥ ch/4 corta la línea en palabras. El rec lee palabra por
+        //    palabra y las unimos con espacio; el modelo solo no emite
+        //    espacios y el texto saldría pegado.
+        let bg = {
+            let p = crop.get_pixel(0, 0).0;
+            (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3
+        };
+        let thr = (ch / 4).max(2) as usize;
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut ws = 0usize;
+        let mut have = false;
+        let mut run = 0usize;
+        for x in 0..cw as usize {
+            let col_ink = (0..ch as usize).any(|y| {
+                let p = crop.get_pixel(x as u32, y as u32).0;
+                let l = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
+                l.abs_diff(bg) > 50
+            });
+            if col_ink {
+                if !have {
+                    ws = x;
+                    have = true;
+                }
+                run = 0;
+            } else if have {
+                run += 1;
+                if run >= thr {
+                    words.push((ws, x - run + 1));
+                    have = false;
                 }
             }
-            if best == 0 || best == last {
-                last = best;
+        }
+        if have {
+            words.push((ws, cw as usize));
+        }
+        if words.is_empty() {
+            words.push((0, cw as usize));
+        }
+
+        let mut line_text = String::new();
+        let mut score_sum = 0.0f64;
+        let mut score_n = 0u32;
+        for (a, b) in words {
+            if b - a < 2 {
                 continue;
             }
-            last = best;
-            // El vocabulario del modelo arranca con un hueco: la clase c ≥ 1
-            // corresponde a dict[c - 1] (verificado contra texto real).
-            if let Some(s) = d.get(best - 1) {
-                text.push_str(s);
-                score_sum += best_p as f64;
+            let wcrop =
+                image::imageops::crop_imm(&crop, a as u32, 0, (b - a) as u32, ch).to_image();
+            let rw = ((b - a) as f32 * REC_HEIGHT as f32 / ch as f32)
+                .round()
+                .clamp(4.0, 1600.0) as u32;
+            let line_img = image::imageops::resize(&wcrop, rw, REC_HEIGHT, FilterType::Triangle);
+            if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
+                let _ = line_img.save("/tmp/ocr_line.png");
+            }
+
+            let mut input = Array::zeros((1, 3, REC_HEIGHT as usize, rw as usize));
+            for y in 0..REC_HEIGHT {
+                for x in 0..rw {
+                    let p = line_img.get_pixel(x, y).0;
+                    input[[0, 0, y as usize, x as usize]] = (p[0] as f32 - 127.5) / 127.5;
+                    input[[0, 1, y as usize, x as usize]] = (p[1] as f32 - 127.5) / 127.5;
+                    input[[0, 2, y as usize, x as usize]] = (p[2] as f32 - 127.5) / 127.5;
+                }
+            }
+            let in_name = rec
+                .inputs()
+                .first()
+                .map(|i| i.name())
+                .unwrap_or("x")
+                .to_string();
+            let out_name = rec
+                .outputs()
+                .first()
+                .map(|o| o.name())
+                .unwrap_or("y")
+                .to_string();
+            let tensor = TensorRef::from_array_view(input.view())
+                .map_err(|e| format!("Error creando el tensor de reconocimiento: {e}"))?;
+            let outputs = rec
+                .run(inputs![in_name.as_str() => tensor])
+                .map_err(|e| format!("Error en el reconocimiento: {e}"))?;
+            let logits = outputs[out_name.as_str()]
+                .try_extract_array::<f32>()
+                .map_err(|e| format!("Error leyendo la salida del reconocedor: {e}"))?;
+
+            // CTC greedy: blank = 0, sin repeticiones consecutivas.
+            let t = logits.shape()[1];
+            let vocab = logits.shape()[2];
+            if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
+                eprintln!(
+                    "DEBUG rec: crop={cw}x{ch} seg={a}-{b} rw={rw} logits={:?}",
+                    logits.shape()
+                );
+            }
+            let mut text = String::new();
+            let mut last = usize::MAX;
+            let mut w_score_sum = 0.0f64;
+            let mut w_score_n = 0u32;
+            for step in 0..t {
+                let mut best = 0usize;
+                let mut best_p = f32::MIN;
+                for v in 0..vocab {
+                    let p = logits[[0, step, v]];
+                    if p > best_p {
+                        best_p = p;
+                        best = v;
+                    }
+                }
+                if best == 0 || best == last {
+                    last = best;
+                    continue;
+                }
+                last = best;
+                // El vocabulario del modelo arranca con un hueco: la clase
+                // c ≥ 1 corresponde a dict[c - 1] (verificado con texto real).
+                if let Some(s) = d.get(best - 1) {
+                    text.push_str(s);
+                    w_score_sum += best_p as f64;
+                    w_score_n += 1;
+                }
+            }
+            if !text.trim().is_empty() {
+                if !line_text.is_empty() {
+                    line_text.push(' ');
+                }
+                line_text.push_str(text.trim());
+                score_sum += if w_score_n > 0 {
+                    w_score_sum / w_score_n as f64
+                } else {
+                    0.0
+                };
                 score_n += 1;
             }
         }
-        eprintln!("DEBUG rec: crop={cw}x{ch} rw={rw} text={text:?}");
-        if !text.trim().is_empty() {
+        if !line_text.is_empty() {
             lines.push(OcrLine {
-                text: text.trim().to_string(),
+                text: line_text,
                 score: if score_n > 0 {
                     (score_sum / score_n as f64) as f32
                 } else {
