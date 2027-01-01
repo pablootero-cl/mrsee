@@ -100,7 +100,16 @@ pub struct MRSeeApp {
     pub bg_transparent: bool,
     /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
     pub bg_thread_alive: Arc<AtomicBool>,
+
+    // OCR: PaddleOCR PP-OCRv5 mobile incrustado (det + rec + diccionario).
+    pub show_ocr_modal: bool,
+    /// `None` = hilo corriendo; `Some(Ok)` = líneas; `Some(Err)` = error legible.
+    pub ocr_lines: OcrLines,
+    pub ocr_thread_alive: Arc<AtomicBool>,
 }
+
+/// Slot compartido UI↔hilo de inferencia OCR.
+type OcrLines = Arc<Mutex<Option<Result<Vec<crate::ocr_engine::OcrLine>, String>>>>;
 
 impl MRSeeApp {
     pub fn new(ctx: &egui::Context) -> Self {
@@ -175,6 +184,9 @@ impl MRSeeApp {
             bg_color: Color32::from_rgb(56, 189, 248),
             bg_transparent: true,
             bg_thread_alive: Arc::new(AtomicBool::new(false)),
+            show_ocr_modal: false,
+            ocr_lines: Arc::new(Mutex::new(None)),
+            ocr_thread_alive: Arc::new(AtomicBool::new(false)),
         };
         app.reload_dir(start_dir, ctx);
         app
@@ -510,7 +522,8 @@ impl MRSeeApp {
             || self.show_delete_confirm
             || self.show_update_modal
             || self.show_compress_modal
-            || self.show_bg_modal;
+            || self.show_bg_modal
+            || self.show_ocr_modal;
 
         // Atajo Ctrl + L exclusivo para vista de imagen
         if handle_levels_shortcut(
@@ -540,6 +553,8 @@ impl MRSeeApp {
                     self.show_compress_modal = false;
                 } else if self.show_bg_modal {
                     self.show_bg_modal = false;
+                } else if self.show_ocr_modal {
+                    self.show_ocr_modal = false;
                 } else if self.show_codec_modal {
                     self.show_codec_modal = false;
                 } else if self.show_update_modal {
@@ -1090,6 +1105,7 @@ impl eframe::App for MRSeeApp {
         let mut action_rotate = false;
         let mut action_levels_open = false;
         let mut action_levels_close = false;
+        let mut action_ocr = false;
 
         if !self.fullscreen {
             egui::TopBottomPanel::bottom("bottom_status_bar")
@@ -1209,6 +1225,11 @@ impl eframe::App for MRSeeApp {
                                     self.bg_deps.check();
                                 }
                                 self.bg_dirty = true;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("📝 {}", t.ocr)).clicked() {
+                                self.show_ocr_modal = true;
+                                action_ocr = true;
                                 ui.close_menu();
                             }
 
@@ -1543,6 +1564,31 @@ impl eframe::App for MRSeeApp {
         }
         if action_levels_close {
             self.reset_levels_session();
+        }
+
+        // OCR: hilo de inferencia (PaddleOCR incrustado) con guard que marca
+        // hilo muerto si panic.
+        if action_ocr && self.photo.is_some() {
+            let source = self.photo.as_ref().map(|p| p.image.clone());
+            if let Some(src) = source {
+                self.ocr_thread_alive.store(true, Ordering::Relaxed);
+                *self.ocr_lines.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let res_arc = Arc::clone(&self.ocr_lines);
+                let alive = Arc::clone(&self.ocr_thread_alive);
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    struct ThreadGuard(Arc<AtomicBool>);
+                    impl Drop for ThreadGuard {
+                        fn drop(&mut self) {
+                            self.0.store(false, Ordering::Relaxed);
+                        }
+                    }
+                    let _guard = ThreadGuard(alive);
+                    let r = crate::ocr_engine::run_ocr(&src);
+                    *res_arc.lock().unwrap() = Some(r);
+                    ctx2.request_repaint();
+                });
+            }
         }
         if action_mirror || action_rotate {
             if action_mirror && let Some(photo) = &mut self.photo {
@@ -2133,6 +2179,84 @@ impl eframe::App for MRSeeApp {
                 if cancel {
                     self.show_compress_modal = false;
                 }
+            }
+        }
+
+        // ── Modal OCR (PaddleOCR incrustado) ───────────────────────────────
+        if self.show_ocr_modal {
+            if self.photo.is_none() {
+                self.show_ocr_modal = false;
+            } else {
+                let alive = self.ocr_thread_alive.load(Ordering::Relaxed);
+                let guard = self.ocr_lines.lock().unwrap_or_else(|e| e.into_inner());
+                let result: Option<Result<Vec<(String, f32)>, &String>> = guard.as_ref().map(|r| {
+                    r.as_ref().map(|v| {
+                        v.iter()
+                            .map(|l| (l.text.clone(), l.score))
+                            .collect::<Vec<(String, f32)>>()
+                    })
+                });
+                egui::Window::new(format!("📝 {}", t.ocr))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .default_width(480.0)
+                    .open(&mut self.show_ocr_modal)
+                    .show(ctx, |ui| {
+                        if alive {
+                            ui.label(RichText::new(t.ocr_running).strong());
+                            ui.add_space(6.0);
+                            ui.spinner();
+                            return;
+                        }
+                        match result {
+                            Some(Ok(lines)) if !lines.is_empty() => {
+                                let joined = lines
+                                    .iter()
+                                    .map(|(l, _)| l.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                egui::ScrollArea::vertical()
+                                    .max_height(320.0)
+                                    .show(ui, |ui| {
+                                        for (l, s) in lines.iter() {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(l).monospace());
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{:.0}%",
+                                                                s * 100.0
+                                                            ))
+                                                            .weak()
+                                                            .small(),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    });
+                                ui.add_space(6.0);
+                                if ui.button(format!("📋 {}", t.ocr_copy)).clicked() {
+                                    ctx.copy_text(joined);
+                                    self.status_msg = t.ocr_copied.to_string();
+                                }
+                            }
+                            Some(Ok(_)) => {
+                                ui.label(t.ocr_empty);
+                            }
+                            Some(Err(e)) => {
+                                ui.label(RichText::new(e).strong().color(heading_color));
+                            }
+                            None => {
+                                ui.label(t.ocr_empty);
+                            }
+                        }
+                    });
             }
         }
 

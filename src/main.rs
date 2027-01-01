@@ -8,6 +8,7 @@ mod desktop_integration;
 mod i18n;
 mod levels;
 mod media_scanner;
+mod ocr_engine;
 mod photo_engine;
 mod ui;
 mod updater;
