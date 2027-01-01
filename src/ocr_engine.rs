@@ -70,8 +70,24 @@ const REC_HEIGHT: u32 = 48;
 /// Ejecuta OCR sobre `image`: devuelve las líneas en orden de lectura.
 pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
     let (mut det, mut rec) = make_sessions()?;
-    let rgba = image.to_rgba8();
-    let (ow, oh) = (rgba.width(), rgba.height());
+    let src = image.to_rgba8();
+    let (ow, oh) = (src.width(), src.height());
+    // Texto claro sobre fondo oscuro (capturas de pantalla): PP-OCR entrena
+    // con texto negro sobre blanco, así que se invierte si la luminancia
+    // media del fotograma es baja.
+    let mean: f32 = src
+        .pixels()
+        .map(|p| (p.0[0] as u32 + p.0[1] as u32 + p.0[2] as u32) as f32 / 3.0)
+        .sum::<f32>()
+        / (ow * oh).max(1) as f32;
+    let rgba = if mean < 110.0 {
+        image::ImageBuffer::from_fn(ow, oh, |x, y| {
+            let p = src.get_pixel(x, y).0;
+            image::Rgba([255 - p[0], 255 - p[1], 255 - p[2], p[3]])
+        })
+    } else {
+        src
+    };
     if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
         for i in det.inputs() {
             eprintln!("DEBUG det input: name={:?} ty={:?}", i.name(), i.dtype());
@@ -133,6 +149,7 @@ pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
     // ── Postprocess det: umbral 0.3 → componentes conexos (8-conexidad) ───
     let ph = probs.shape()[2];
     let pw = probs.shape()[3];
+
     let mut bin = vec![false; ph * pw];
     for i in 0..ph * pw {
         bin[i] = probs[[0, 0, i / pw, i % pw]] > 0.3;
@@ -182,6 +199,52 @@ pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
     }
     // ── Orden de lectura: arriba→abajo, luego izquierda→derecha.
     boxes.sort_by_key(|(x0, y0, _, _)| (*y0, *x0));
+    // El detector/CC parte una misma línea en fragmentes por palabra: los
+    // fusiona en líneas completas (misma banda vertical + hueco < 30 px).
+    let mut rows: Vec<Vec<(u32, u32, u32, u32)>> = Vec::new();
+    for b in boxes.drain(..) {
+        let placed = rows.iter_mut().any(|row| {
+            row.iter().any(|m| {
+                let ov = m.3.min(b.3) as i32 - m.1.max(b.1) as i32;
+                let mh = (m.3 - m.1).min(b.3 - b.1).max(1) as i32;
+                ov * 5 >= mh * 3
+            })
+        });
+        if placed {
+            rows.iter_mut()
+                .find(|row| {
+                    row.iter().any(|m| {
+                        let ov = m.3.min(b.3) as i32 - m.1.max(b.1) as i32;
+                        let mh = (m.3 - m.1).min(b.3 - b.1).max(1) as i32;
+                        ov * 5 >= mh * 3
+                    })
+                })
+                .unwrap()
+                .push(b);
+        } else {
+            rows.push(vec![b]);
+        }
+    }
+    let mut merged: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for mut row in rows {
+        row.sort_by_key(|b| b.0);
+        let mut cur = row.remove(0);
+        for b in row {
+            if b.0 <= cur.2 + 30 {
+                cur = (
+                    cur.0.min(b.0),
+                    cur.1.min(b.1),
+                    cur.2.max(b.2),
+                    cur.3.max(b.3),
+                );
+            } else {
+                merged.push(cur);
+                cur = b;
+            }
+        }
+        merged.push(cur);
+    }
+    boxes = merged;
     if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
         eprintln!("DEBUG boxes map={boxes:?} map={ph}x{pw}");
         // Perfil vertical de probabilidad > 0.3 (primeras 20 columnas útiles)
@@ -300,30 +363,35 @@ pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
         // CTC greedy: blank = 0, sin repeticiones consecutivas.
         let t = logits.shape()[1];
         let vocab = logits.shape()[2];
-        eprintln!(
-            "DEBUG rec logits: shape={:?} t={t} vocab={vocab}",
-            logits.shape()
-        );
-        eprintln!(
-            "DEBUG tensor sample: {:?} pixel {:?}",
-            input[[0, 0, 24, 100]],
-            line_img.get_pixel(100, 24).0
-        );
-        for step in [0usize, t / 2, t - 1] {
-            let mut pairs: Vec<(usize, f32)> =
-                (0..vocab).map(|v| (v, logits[[0, step, v]])).collect();
-            pairs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
             eprintln!(
-                "DEBUG step {step}: top5={:?}",
-                pairs
-                    .iter()
-                    .take(5)
-                    .map(|(v, p)| (d.get(*v).map(|s| s.as_str()).unwrap_or("?"), *p))
-                    .collect::<Vec<_>>()
+                "DEBUG rec logits: shape={:?} t={t} vocab={vocab}",
+                logits.shape()
+            );
+            let sx = (rw / 2).max(0);
+            eprintln!(
+                "DEBUG tensor sample: {:?} pixel {:?}",
+                input[[0, 0, 24, sx as usize]],
+                line_img.get_pixel(sx, 24).0
             );
         }
-        let mean: f32 = input.iter().sum::<f32>() / input.len().max(1) as f32;
-        eprintln!("DEBUG tensor mean={mean}");
+        if std::env::var("MRSEE_OCR_DEBUG").is_ok() {
+            for step in [0usize, t / 2, t - 1] {
+                let mut pairs: Vec<(usize, f32)> =
+                    (0..vocab).map(|v| (v, logits[[0, step, v]])).collect();
+                pairs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                eprintln!(
+                    "DEBUG step {step}: top5={:?}",
+                    pairs
+                        .iter()
+                        .take(5)
+                        .map(|(v, p)| (d.get(*v).map(|s| s.as_str()).unwrap_or("?"), *p))
+                        .collect::<Vec<_>>()
+                );
+            }
+            let mean: f32 = input.iter().sum::<f32>() / input.len().max(1) as f32;
+            eprintln!("DEBUG tensor mean={mean}");
+        }
         let mut text = String::new();
         let mut last = usize::MAX;
         let mut score_sum = 0.0f64;
@@ -456,6 +524,16 @@ mod tests {
     use super::*;
 
     /// Solo corre si la dylib de ONNX Runtime ya está; si no, se salta.
+    #[test]
+    fn ocr_file() {
+        let path = std::env::var("MRSEE_OCR_FILE")
+            .unwrap_or_else(|_| "/home/pablo/Escritorio/prueba_texto.png".into());
+        crate::bg_engine::ensure_ort_env();
+        let img = image::open(&path).expect("abrir imagen");
+        let lines = run_ocr(&img).expect("inferencia OCR");
+        println!("FILE {path}: {lines:?}");
+    }
+
     #[test]
     fn ocr_reads_synthetic_text() {
         let Some(_ort) = crate::bg_engine::find_ort_lib() else {
