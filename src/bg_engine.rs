@@ -614,6 +614,65 @@ pub fn compose(
     })
 }
 
+/// Modo retrato: foreground nítido sobre fondo desenfocado.
+/// Desenfoque caja separable en 2 pasadas (horizontal + vertical),
+/// mezcla por el alfa de la máscara RMBG.
+pub fn compose_blur(
+    image: &DynamicImage,
+    alpha: &ImageBuffer<Luma<u8>, Vec<u8>>,
+    radius: u32,
+) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+    let rgba = image.to_rgba8();
+    let w = rgba.width() as usize;
+    let h = rgba.height() as usize;
+    let r = radius.max(1) as usize;
+    let src: Vec<[f32; 3]> = rgba
+        .pixels()
+        .map(|p| [p.0[0] as f32, p.0[1] as f32, p.0[2] as f32])
+        .collect();
+    let mut blurred = src.clone();
+    // Pasada horizontal: suma de prefijos por fila.
+    for y in 0..h {
+        let mut pre = vec![0.0f32; w + 1];
+        for c in 0..3 {
+            for x in 0..w {
+                pre[x + 1] = pre[x] + src[y * w + x][c];
+            }
+            for x in 0..w {
+                let lo = x.saturating_sub(r);
+                let hi = (x + r).min(w - 1);
+                blurred[y * w + x][c] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f32;
+            }
+        }
+    }
+    // Pasada vertical sobre el resultado horizontal.
+    let tmp = blurred.clone();
+    for x in 0..w {
+        let mut pre = vec![0.0f32; h + 1];
+        for c in 0..3 {
+            for y in 0..h {
+                pre[y + 1] = pre[y] + tmp[y * w + x][c];
+            }
+            for y in 0..h {
+                let lo = y.saturating_sub(r);
+                let hi = (y + r).min(h - 1);
+                blurred[y * w + x][c] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f32;
+            }
+        }
+    }
+    ImageBuffer::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let a = alpha.get_pixel(x, y).0[0] as f32 / 255.0;
+        let s = src[y as usize * w + x as usize];
+        let b = blurred[y as usize * w + x as usize];
+        Rgba([
+            (s[0] * a + b[0] * (1.0 - a)) as u8,
+            (s[1] * a + b[1] * (1.0 - a)) as u8,
+            (s[2] * a + b[2] * (1.0 - a)) as u8,
+            255,
+        ])
+    })
+}
+
 /// Vista previa sobre damero de transparencia (para el lienzo egui).
 pub fn compose_checker(
     image: &DynamicImage,

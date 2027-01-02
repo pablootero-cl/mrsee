@@ -9,6 +9,7 @@ mod i18n;
 mod levels;
 mod media_scanner;
 mod photo_engine;
+mod sr_engine;
 mod ui;
 mod updater;
 mod video_engine;

@@ -98,6 +98,10 @@ pub struct MRSeeApp {
     pub bg_busy: bool,
     pub bg_color: Color32,
     pub bg_transparent: bool,
+    pub bg_portrait: bool,
+    pub sr_busy: bool,
+    pub sr_result: Arc<Mutex<Option<Result<DynamicImage, String>>>>,
+    pub sr_alive: Arc<AtomicBool>,
     /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
     pub bg_thread_alive: Arc<AtomicBool>,
 }
@@ -174,6 +178,10 @@ impl MRSeeApp {
             bg_busy: false,
             bg_color: Color32::from_rgb(56, 189, 248),
             bg_transparent: true,
+            bg_portrait: false,
+            sr_busy: false,
+            sr_result: Arc::new(Mutex::new(None)),
+            sr_alive: Arc::new(AtomicBool::new(false)),
             bg_thread_alive: Arc::new(AtomicBool::new(false)),
         };
         app.reload_dir(start_dir, ctx);
@@ -431,6 +439,8 @@ impl MRSeeApp {
     /// guardado pertenece a la foto anterior, no a la nueva.
     fn reset_bg_state(&mut self) {
         self.bg_alpha = None;
+        self.bg_portrait = false;
+        self.sr_busy = false;
         self.bg_busy = false;
         self.bg_texture = None;
         self.bg_dirty = false;
@@ -1104,6 +1114,23 @@ impl eframe::App for MRSeeApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             let avail = ui.available_size();
 
+            if self.sr_busy {
+                if let Some(r) = self.sr_result.lock().unwrap().take() {
+                    self.sr_busy = false;
+                    match r {
+                        Ok(img) => {
+                            if let Some(p) = self.photo.as_mut() {
+                                p.image = img;
+                            }
+                            self.status_msg = t.enhanced.to_string();
+                        }
+                        Err(e) => self.status_msg = e,
+                    }
+                } else if !self.sr_alive.load(Ordering::Relaxed) {
+                    self.sr_busy = false;
+                }
+            }
+
             if let Some(photo) = &self.photo {
                 let active_tex = if self.levels_state.open
                     && self.levels_state.preview
@@ -1204,11 +1231,35 @@ impl eframe::App for MRSeeApp {
                                     .color(egui::Color32::GRAY),
                             );
                             if ui.button(format!("🎭 {}", t.remove_bg)).clicked() {
+                                self.bg_portrait = false;
                                 self.show_bg_modal = true;
                                 if matches!(self.bg_deps.phase(), BgPhase::Idle) {
                                     self.bg_deps.check();
                                 }
                                 self.bg_dirty = true;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("🌫 {}", t.portrait)).clicked() {
+                                self.bg_portrait = true;
+                                self.show_bg_modal = true;
+                                if matches!(self.bg_deps.phase(), BgPhase::Idle) {
+                                    self.bg_deps.check();
+                                }
+                                self.bg_dirty = true;
+                                ui.close_menu();
+                            }
+                            if ui.button(format!("✨ {}", t.enhance)).clicked() && !self.sr_busy {
+                                let src = self.photo.as_ref().map(|p| p.image.clone());
+                                self.sr_busy = true;
+                                self.sr_alive.store(true, Ordering::Relaxed);
+                                *self.sr_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                                let res_arc = Arc::clone(&self.sr_result);
+                                let alive = Arc::clone(&self.sr_alive);
+                                std::thread::spawn(move || {
+                                    let r = src.map(|s| crate::sr_engine::upscale(&s));
+                                    *res_arc.lock().unwrap_or_else(|e| e.into_inner()) = r;
+                                    alive.store(false, Ordering::Relaxed);
+                                });
                                 ui.close_menu();
                             }
 
@@ -2166,6 +2217,7 @@ impl eframe::App for MRSeeApp {
                     && let Some(src) = &source
                 {
                     let composed = match &self.bg_alpha {
+                        Some(alpha) if self.bg_portrait => bg_engine::compose_blur(src, alpha, 12),
                         Some(alpha) if self.bg_transparent => {
                             bg_engine::compose_checker(src, alpha, 16)
                         }
@@ -2197,150 +2249,149 @@ impl eframe::App for MRSeeApp {
                 let mut do_update_model = false;
                 let mut color_changed = false;
 
-                egui::Window::new(format!("🎭 {}", t.remove_bg))
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .default_width(560.0)
-                    // «X» nativa en la esquina superior derecha.
-                    .open(&mut self.show_bg_modal)
-                    .show(ctx, |ui| {
-                        let phase = self.bg_deps.phase();
-                        match phase {
-                            BgPhase::Missing { need_ort } => {
-                                let _ = need_ort; // el modelo siempre va incrustado
-                                ui.label(
-                                    RichText::new(t.bg_need_ort).strong().color(heading_color),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "ONNX Runtime {} · ~13 MB · 100% CPU",
-                                        bg_engine::ORT_VERSION
-                                    ))
-                                    .small()
-                                    .color(muted_color),
-                                );
-                                ui.add_space(8.0);
-                                if ui.button(format!("⬇ {}", t.bg_install)).clicked() {
-                                    do_install = true;
-                                }
-                            }
-                            BgPhase::Downloading {
-                                item,
-                                received,
-                                total,
-                            } => {
-                                ui.label(
-                                    RichText::new(format!("{} {item}…", t.bg_downloading))
-                                        .strong()
-                                        .color(heading_color),
-                                );
-                                ui.add_space(6.0);
-                                let frac = if total > 0 {
-                                    received as f32 / total as f32
-                                } else {
-                                    0.0
-                                };
-                                ui.add(egui::ProgressBar::new(frac).text(if total > 0 {
-                                    format!(
-                                        "{:.1} MB / {:.1} MB",
-                                        received as f64 / 1e6,
-                                        total as f64 / 1e6
-                                    )
-                                } else {
-                                    format!("{:.1} MB", received as f64 / 1e6)
-                                }));
-                            }
-                            BgPhase::Extracting(item) => {
-                                ui.label(
-                                    RichText::new(format!("{} {item}…", t.bg_extracting))
-                                        .strong()
-                                        .color(heading_color),
-                                );
-                                ui.add_space(6.0);
-                                ui.spinner();
-                            }
-                            BgPhase::Checking | BgPhase::Idle => {
-                                ui.label(RichText::new(t.bg_checking).color(muted_color));
-                                ui.add_space(6.0);
-                                ui.spinner();
-                            }
-                            BgPhase::Error(e) => {
-                                ui.label(RichText::new(&e).color(heading_color));
-                                ui.add_space(6.0);
-                                if ui.button(format!("🔁 {}", t.bg_install)).clicked() {
-                                    do_install = true;
-                                }
-                            }
-                            BgPhase::Ready { ort, model } => {
-                                if let Some(tex) = &self.bg_texture {
-                                    ui.add(
-                                        egui::Image::from_texture((tex.id(), tex.size_vec2()))
-                                            .max_size(Vec2::new(520.0, 360.0)),
-                                    );
-                                }
-                                if self.bg_busy {
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label(RichText::new(t.bg_busy).color(muted_color));
-                                    });
-                                }
-                                ui.separator();
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .color_edit_button_srgba(&mut self.bg_color)
-                                        .on_hover_text(t.bg_color)
-                                        .changed()
-                                    {
-                                        color_changed = true;
-                                    }
-                                    ui.checkbox(&mut self.bg_transparent, t.bg_transparent);
-                                });
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    if ui.button(format!("✨ {}", t.bg_run)).clicked()
-                                        && !self.bg_busy
-                                    {
-                                        do_run = true;
-                                    }
-                                    if ui.button(format!("↩ {}", t.bg_restore)).clicked() {
-                                        do_restore = true;
-                                    }
-                                    if ui.button(format!("💾 {}", t.save)).clicked() {
-                                        do_save = true;
-                                    }
-                                    if ui.button(format!("✖ {}", t.close)).clicked() {
-                                        close_bg = true;
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .button(format!("⬇ {}", t.bg_update_model))
-                                                .clicked()
-                                            {
-                                                do_update_model = true;
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(format!("{} {model}", t.bg_model_origin))
-                                        .small()
-                                        .color(muted_color),
-                                );
-                                ui.label(
-                                    RichText::new(format!("ONNX Runtime: {ort}"))
-                                        .small()
-                                        .color(muted_color),
-                                );
-                                ui.label(RichText::new(t.bg_alpha_note).small().color(muted_color));
+                egui::Window::new(if self.bg_portrait {
+                    format!("🌫 {}", t.portrait)
+                } else {
+                    format!("🎭 {}", t.remove_bg)
+                })
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(560.0)
+                // «X» nativa en la esquina superior derecha.
+                .open(&mut self.show_bg_modal)
+                .show(ctx, |ui| {
+                    let phase = self.bg_deps.phase();
+                    match phase {
+                        BgPhase::Missing { need_ort } => {
+                            let _ = need_ort; // el modelo siempre va incrustado
+                            ui.label(RichText::new(t.bg_need_ort).strong().color(heading_color));
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "ONNX Runtime {} · ~13 MB · 100% CPU",
+                                    bg_engine::ORT_VERSION
+                                ))
+                                .small()
+                                .color(muted_color),
+                            );
+                            ui.add_space(8.0);
+                            if ui.button(format!("⬇ {}", t.bg_install)).clicked() {
+                                do_install = true;
                             }
                         }
-                    });
+                        BgPhase::Downloading {
+                            item,
+                            received,
+                            total,
+                        } => {
+                            ui.label(
+                                RichText::new(format!("{} {item}…", t.bg_downloading))
+                                    .strong()
+                                    .color(heading_color),
+                            );
+                            ui.add_space(6.0);
+                            let frac = if total > 0 {
+                                received as f32 / total as f32
+                            } else {
+                                0.0
+                            };
+                            ui.add(egui::ProgressBar::new(frac).text(if total > 0 {
+                                format!(
+                                    "{:.1} MB / {:.1} MB",
+                                    received as f64 / 1e6,
+                                    total as f64 / 1e6
+                                )
+                            } else {
+                                format!("{:.1} MB", received as f64 / 1e6)
+                            }));
+                        }
+                        BgPhase::Extracting(item) => {
+                            ui.label(
+                                RichText::new(format!("{} {item}…", t.bg_extracting))
+                                    .strong()
+                                    .color(heading_color),
+                            );
+                            ui.add_space(6.0);
+                            ui.spinner();
+                        }
+                        BgPhase::Checking | BgPhase::Idle => {
+                            ui.label(RichText::new(t.bg_checking).color(muted_color));
+                            ui.add_space(6.0);
+                            ui.spinner();
+                        }
+                        BgPhase::Error(e) => {
+                            ui.label(RichText::new(&e).color(heading_color));
+                            ui.add_space(6.0);
+                            if ui.button(format!("🔁 {}", t.bg_install)).clicked() {
+                                do_install = true;
+                            }
+                        }
+                        BgPhase::Ready { ort, model } => {
+                            if let Some(tex) = &self.bg_texture {
+                                ui.add(
+                                    egui::Image::from_texture((tex.id(), tex.size_vec2()))
+                                        .max_size(Vec2::new(520.0, 360.0)),
+                                );
+                            }
+                            if self.bg_busy {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(RichText::new(t.bg_busy).color(muted_color));
+                                });
+                            }
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .color_edit_button_srgba(&mut self.bg_color)
+                                    .on_hover_text(t.bg_color)
+                                    .changed()
+                                {
+                                    color_changed = true;
+                                }
+                                ui.checkbox(&mut self.bg_transparent, t.bg_transparent);
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button(format!("✨ {}", t.bg_run)).clicked() && !self.bg_busy
+                                {
+                                    do_run = true;
+                                }
+                                if ui.button(format!("↩ {}", t.bg_restore)).clicked() {
+                                    do_restore = true;
+                                }
+                                if ui.button(format!("💾 {}", t.save)).clicked() {
+                                    do_save = true;
+                                }
+                                if ui.button(format!("✖ {}", t.close)).clicked() {
+                                    close_bg = true;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button(format!("⬇ {}", t.bg_update_model)).clicked()
+                                        {
+                                            do_update_model = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("{} {model}", t.bg_model_origin))
+                                    .small()
+                                    .color(muted_color),
+                            );
+                            ui.label(
+                                RichText::new(format!("ONNX Runtime: {ort}"))
+                                    .small()
+                                    .color(muted_color),
+                            );
+                            ui.label(RichText::new(t.bg_alpha_note).small().color(muted_color));
+                        }
+                    }
+                });
 
                 if close_bg {
                     self.show_bg_modal = false;
