@@ -2211,40 +2211,44 @@ impl eframe::App for MRSeeApp {
                         }
                         match result {
                             Some(Ok(lines)) if !lines.is_empty() => {
-                                let joined = lines
+                                // Texto seleccionable: el modal muestra un
+                                // TextEdit multilinea (arrastre selecciona
+                                // palabras/líneas, Ctrl+C copia la selección).
+                                let mut buf = lines
                                     .iter()
                                     .map(|(l, _)| l.as_str())
                                     .collect::<Vec<_>>()
                                     .join("\n");
+                                let avg = lines.iter().map(|(_, s)| *s as f64).sum::<f64>()
+                                    / lines.len() as f64;
                                 egui::ScrollArea::vertical()
-                                    .max_height(320.0)
+                                    .max_height(360.0)
                                     .show(ui, |ui| {
-                                        for (l, s) in lines.iter() {
-                                            ui.horizontal(|ui| {
-                                                ui.label(RichText::new(l).monospace());
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{:.0}%",
-                                                                s * 100.0
-                                                            ))
-                                                            .weak()
-                                                            .small(),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        }
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut buf)
+                                                .font(egui::TextStyle::Monospace)
+                                                .desired_rows(14)
+                                                .lock_focus(true),
+                                        );
                                     });
                                 ui.add_space(6.0);
-                                if ui.button(format!("📋 {}", t.ocr_copy)).clicked() {
-                                    ctx.copy_text(joined);
-                                    self.status_msg = t.ocr_copied.to_string();
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button(format!("📋 {}", t.ocr_copy)).clicked() {
+                                        ctx.copy_text(buf.clone());
+                                        self.status_msg = t.ocr_copied.to_string();
+                                    }
+                                    ui.label(RichText::new(t.ocr_hint).weak().small());
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{:.0}%", avg * 100.0))
+                                                    .weak()
+                                                    .small(),
+                                            );
+                                        },
+                                    );
+                                });
                             }
                             Some(Ok(_)) => {
                                 ui.label(t.ocr_empty);

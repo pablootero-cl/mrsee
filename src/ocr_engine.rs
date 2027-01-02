@@ -69,6 +69,10 @@ const REC_HEIGHT: u32 = 48;
 
 /// Ejecuta OCR sobre `image`: devuelve las líneas en orden de lectura.
 pub fn run_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>, String> {
+    // El entorno ORT (dylib del proceso) debe existir antes de crear
+    // sesiones: el hilo 🎭 lo hacía, el hilo 📝 no — causa del «no
+    // encuentra texto» en la GUI.
+    crate::bg_engine::ensure_ort_env();
     let (mut det, mut rec) = make_sessions()?;
     let src = image.to_rgba8();
     let (ow, oh) = (src.width(), src.height());
