@@ -99,11 +99,9 @@ pub struct MRSeeApp {
     pub bg_color: Color32,
     pub bg_transparent: bool,
     pub bg_portrait: bool,
-    pub sr_busy: bool,
     pub bg_auto_run: bool,
+    pub bg_applied: bool,
     pub demo_done: bool,
-    pub sr_result: Arc<Mutex<Option<Result<DynamicImage, String>>>>,
-    pub sr_alive: Arc<AtomicBool>,
     /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
     pub bg_thread_alive: Arc<AtomicBool>,
 }
@@ -181,11 +179,9 @@ impl MRSeeApp {
             bg_color: Color32::from_rgb(56, 189, 248),
             bg_transparent: true,
             bg_portrait: false,
-            sr_busy: false,
             bg_auto_run: false,
+            bg_applied: false,
             demo_done: false,
-            sr_result: Arc::new(Mutex::new(None)),
-            sr_alive: Arc::new(AtomicBool::new(false)),
             bg_thread_alive: Arc::new(AtomicBool::new(false)),
         };
         app.reload_dir(start_dir, ctx);
@@ -442,11 +438,16 @@ impl MRSeeApp {
 
     /// Limpia el estado de «Quitar fondo» al cambiar de medio: el alpha
     /// guardado pertenece a la foto anterior, no a la nueva.
+    /// Radio de desenfoque de retrato: proporcional al lado menor (8..60 px).
+    fn portrait_radius(w: u32, h: u32) -> u32 {
+        ((w.min(h) as f32 / 40.0).round() as u32).clamp(8, 60)
+    }
+
     fn reset_bg_state(&mut self) {
         self.bg_alpha = None;
         self.bg_portrait = false;
-        self.sr_busy = false;
         self.bg_auto_run = false;
+        self.bg_applied = false;
         self.bg_busy = false;
         self.bg_texture = None;
         self.bg_dirty = false;
@@ -639,23 +640,7 @@ impl eframe::App for MRSeeApp {
         if !self.demo_done && self.photo.is_some() && !demo.is_empty() {
             self.demo_done = true;
             eprintln!("DEMO fired: {demo}");
-            if demo == "sr" && !self.sr_busy {
-                let src = self.photo.as_ref().map(|p| p.image.clone());
-                self.sr_busy = true;
-                self.sr_alive.store(true, Ordering::Relaxed);
-                let res = self.sr_result.clone();
-                let alive = self.sr_alive.clone();
-                std::thread::spawn(move || {
-                    eprintln!("SR thread start");
-                    let r = src.map(|s| crate::sr_engine::upscale(&s));
-                    eprintln!(
-                        "SR thread done ok={}",
-                        r.as_ref().map(|x| x.is_ok()).unwrap_or(false)
-                    );
-                    *res.lock().unwrap() = r;
-                    alive.store(false, Ordering::SeqCst);
-                });
-            } else if demo == "portrait" {
+            if demo == "portrait" {
                 self.bg_portrait = true;
                 self.show_bg_modal = true;
                 if matches!(self.bg_deps.phase(), BgPhase::Idle) {
@@ -1153,47 +1138,6 @@ impl eframe::App for MRSeeApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             let avail = ui.available_size();
 
-            if self.sr_busy {
-                if std::env::var("MRSEE_DEMO").is_ok() {
-                    eprintln!(
-                        "SR poll busy res={}",
-                        self.sr_result.lock().unwrap().is_some()
-                    );
-                }
-                if let Some(r) = self.sr_result.lock().unwrap().take() {
-                    self.sr_busy = false;
-                    self.bg_auto_run = false;
-                    match r {
-                        Ok(img) => {
-                            eprintln!("SR OK {}x{}", img.width(), img.height());
-                            if let Some(p) = self.photo.as_mut() {
-                                let rgba = img.to_rgba8();
-                                let size = [rgba.width() as usize, rgba.height() as usize];
-                                let color_image =
-                                    ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                                p.image = img;
-                                p.texture = Some(ctx.load_texture(
-                                    "mrsee_photo_texture",
-                                    color_image,
-                                    TextureOptions::LINEAR,
-                                ));
-                                p.dirty = true;
-                            }
-                            self.status_msg = t.enhanced.to_string();
-                        }
-                        Err(e) => {
-                            eprintln!("SR ERR {e}");
-                            self.status_msg = e;
-                        }
-                    }
-                } else if !self.sr_alive.load(Ordering::Relaxed) {
-                    self.sr_busy = false;
-                    self.bg_auto_run = false;
-                }
-                // egui no repinta en reposo: pedir frames mientras hay trabajo.
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            }
-
             if let Some(photo) = &self.photo {
                 let active_tex = if self.levels_state.open
                     && self.levels_state.preview
@@ -1315,22 +1259,6 @@ impl eframe::App for MRSeeApp {
                                 }
                                 ui.close_menu();
                             }
-                            if ui.button(format!("✨ {}", t.enhance)).clicked() && !self.sr_busy {
-                                let src = self.photo.as_ref().map(|p| p.image.clone());
-                                self.sr_busy = true;
-                                self.status_msg = t.enhancing.to_string();
-                                self.sr_alive.store(true, Ordering::Relaxed);
-                                *self.sr_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                                let res_arc = Arc::clone(&self.sr_result);
-                                let alive = Arc::clone(&self.sr_alive);
-                                std::thread::spawn(move || {
-                                    let r = src.map(|s| crate::sr_engine::upscale(&s));
-                                    *res_arc.lock().unwrap_or_else(|e| e.into_inner()) = r;
-                                    alive.store(false, Ordering::Relaxed);
-                                });
-                                ui.close_menu();
-                            }
-
                             ui.separator();
                             if ui.button("✏ Renombrar imagen").clicked() {
                                 self.rename_input = photo
@@ -2292,7 +2220,8 @@ impl eframe::App for MRSeeApp {
                 {
                     let composed = match &self.bg_alpha {
                         Some(alpha) if self.bg_portrait => {
-                            let c = bg_engine::compose_blur(src, alpha, 12);
+                            let r = Self::portrait_radius(src.width(), src.height());
+                            let c = bg_engine::compose_blur(src, alpha, r);
                             eprintln!("PORTRAIT composed {}x{}", c.width(), c.height());
                             c
                         }
@@ -2484,6 +2413,7 @@ impl eframe::App for MRSeeApp {
                 }
                 if self.bg_auto_run {
                     self.bg_auto_run = false;
+                    self.bg_applied = false;
                     if self.bg_alpha.is_none()
                         && !self.bg_busy
                         && matches!(self.bg_deps.phase(), BgPhase::Ready { .. })
@@ -2563,6 +2493,26 @@ impl eframe::App for MRSeeApp {
                     }
                 }
             }
+        }
+        // Al cerrar el modal en modo retrato, aplica el desenfoque a la foto.
+        if !self.show_bg_modal
+            && self.bg_portrait
+            && !self.bg_applied
+            && let (Some(p), Some(alpha)) = (&self.photo, &self.bg_alpha)
+        {
+            let r = Self::portrait_radius(p.image.width(), p.image.height());
+            let composed = bg_engine::compose_blur(&p.image, alpha, r);
+            if let Some(p) = self.photo.as_mut() {
+                let rgba = DynamicImage::ImageRgba8(composed).to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let ci = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                p.texture =
+                    Some(ctx.load_texture("mrsee_photo_texture", ci, TextureOptions::LINEAR));
+                p.image = DynamicImage::ImageRgba8(rgba);
+                p.dirty = true;
+            }
+            self.bg_applied = true;
+            self.status_msg = t.portrait_applied.to_string();
         }
     }
 }
