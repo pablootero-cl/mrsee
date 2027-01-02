@@ -100,6 +100,7 @@ pub struct MRSeeApp {
     pub bg_transparent: bool,
     pub bg_portrait: bool,
     pub sr_busy: bool,
+    pub bg_auto_run: bool,
     pub sr_result: Arc<Mutex<Option<Result<DynamicImage, String>>>>,
     pub sr_alive: Arc<AtomicBool>,
     /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
@@ -180,6 +181,7 @@ impl MRSeeApp {
             bg_transparent: true,
             bg_portrait: false,
             sr_busy: false,
+            bg_auto_run: false,
             sr_result: Arc::new(Mutex::new(None)),
             sr_alive: Arc::new(AtomicBool::new(false)),
             bg_thread_alive: Arc::new(AtomicBool::new(false)),
@@ -441,6 +443,7 @@ impl MRSeeApp {
         self.bg_alpha = None;
         self.bg_portrait = false;
         self.sr_busy = false;
+        self.bg_auto_run = false;
         self.bg_busy = false;
         self.bg_texture = None;
         self.bg_dirty = false;
@@ -1117,10 +1120,21 @@ impl eframe::App for MRSeeApp {
             if self.sr_busy {
                 if let Some(r) = self.sr_result.lock().unwrap().take() {
                     self.sr_busy = false;
+                    self.bg_auto_run = false;
                     match r {
                         Ok(img) => {
                             if let Some(p) = self.photo.as_mut() {
+                                let rgba = img.to_rgba8();
+                                let size = [rgba.width() as usize, rgba.height() as usize];
+                                let color_image =
+                                    ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
                                 p.image = img;
+                                p.texture = Some(ctx.load_texture(
+                                    "mrsee_photo_texture",
+                                    color_image,
+                                    TextureOptions::LINEAR,
+                                ));
+                                p.dirty = true;
                             }
                             self.status_msg = t.enhanced.to_string();
                         }
@@ -1128,6 +1142,7 @@ impl eframe::App for MRSeeApp {
                     }
                 } else if !self.sr_alive.load(Ordering::Relaxed) {
                     self.sr_busy = false;
+                    self.bg_auto_run = false;
                 }
             }
 
@@ -1246,11 +1261,16 @@ impl eframe::App for MRSeeApp {
                                     self.bg_deps.check();
                                 }
                                 self.bg_dirty = true;
+                                // Auto-ejecuta la máscara si el modelo ya está listo.
+                                if self.bg_alpha.is_none() && !self.bg_busy {
+                                    self.bg_auto_run = true;
+                                }
                                 ui.close_menu();
                             }
                             if ui.button(format!("✨ {}", t.enhance)).clicked() && !self.sr_busy {
                                 let src = self.photo.as_ref().map(|p| p.image.clone());
                                 self.sr_busy = true;
+                                self.status_msg = t.enhancing.to_string();
                                 self.sr_alive.store(true, Ordering::Relaxed);
                                 *self.sr_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
                                 let res_arc = Arc::clone(&self.sr_result);
@@ -2403,6 +2423,15 @@ impl eframe::App for MRSeeApp {
                 if do_restore {
                     self.bg_alpha = None;
                     self.bg_dirty = true;
+                }
+                if self.bg_auto_run {
+                    self.bg_auto_run = false;
+                    if self.bg_alpha.is_none()
+                        && !self.bg_busy
+                        && matches!(self.bg_deps.phase(), BgPhase::Ready { .. })
+                    {
+                        do_run = true;
+                    }
                 }
                 if do_run && let Some(src) = &source {
                     bg_engine::ensure_ort_env();

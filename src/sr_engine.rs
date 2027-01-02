@@ -135,6 +135,23 @@ pub fn upscale(image: &DynamicImage) -> Result<DynamicImage, String> {
 }
 
 #[test]
+fn upscale_real_photo_timed() {
+    use image::GenericImageView;
+    let path = "/home/pablo/Escritorio/prueba_2.png";
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    let img = image::open(path).unwrap();
+    let (w, h) = img.dimensions();
+    let t0 = std::time::Instant::now();
+    let out = upscale(&img).expect("upscale real");
+    let (ow, oh) = out.dimensions();
+    println!("REAL: {w}x{h} -> {ow}x{oh} en {:?}", t0.elapsed());
+    out.save("/home/pablo/prueba-hermes/mrsee-tests/sr_real.png")
+        .unwrap();
+}
+
+#[test]
 fn upscale_works() {
     use image::GenericImageView;
     let img = DynamicImage::ImageRgba8(ImageBuffer::from_fn(32, 32, |x, y| {

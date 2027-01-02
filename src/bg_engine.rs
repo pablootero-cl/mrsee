@@ -731,3 +731,26 @@ mod tests {
         println!("alpha centro={center} esquina={corner}");
     }
 }
+
+#[test]
+fn blur_compose_real() {
+    let path = "/home/pablo/Escritorio/prueba_2.png";
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    ensure_ort_env();
+    let img = image::open(path).unwrap();
+    let t0 = std::time::Instant::now();
+    let alpha = remove_background(&img).expect("remove_background");
+    let t1 = std::time::Instant::now();
+    let out = compose_blur(&img, &alpha, 12);
+    println!(
+        "BLUR: {}x{} alpha en {:?}, blur en {:?}",
+        out.width(),
+        out.height(),
+        t1.duration_since(t0),
+        t0.elapsed()
+    );
+    out.save("/home/pablo/prueba-hermes/mrsee-tests/blur_real.png")
+        .unwrap();
+}
