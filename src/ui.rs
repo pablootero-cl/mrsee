@@ -101,6 +101,7 @@ pub struct MRSeeApp {
     pub bg_portrait: bool,
     pub sr_busy: bool,
     pub bg_auto_run: bool,
+    pub demo_done: bool,
     pub sr_result: Arc<Mutex<Option<Result<DynamicImage, String>>>>,
     pub sr_alive: Arc<AtomicBool>,
     /// Vive mientras el hilo de inferencia corre (falso ⇒ hilo muerto).
@@ -182,6 +183,7 @@ impl MRSeeApp {
             bg_portrait: false,
             sr_busy: false,
             bg_auto_run: false,
+            demo_done: false,
             sr_result: Arc::new(Mutex::new(None)),
             sr_alive: Arc::new(AtomicBool::new(false)),
             bg_thread_alive: Arc::new(AtomicBool::new(false)),
@@ -412,6 +414,7 @@ impl MRSeeApp {
         if let Some(idx) = self.files.iter().position(|f| f.path == path) {
             self.select_index(idx, ctx);
         }
+        eprintln!("OPEN {}", path.display());
     }
 
     pub fn reload_dir(&mut self, dir: PathBuf, ctx: &egui::Context) {
@@ -631,6 +634,39 @@ impl eframe::App for MRSeeApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // MRSEE_DEMO=sr|portrait: dispara la herramienta al abrir (depuración).
+        let demo = std::env::var("MRSEE_DEMO").unwrap_or_default();
+        if !self.demo_done && self.photo.is_some() && !demo.is_empty() {
+            self.demo_done = true;
+            eprintln!("DEMO fired: {demo}");
+            if demo == "sr" && !self.sr_busy {
+                let src = self.photo.as_ref().map(|p| p.image.clone());
+                self.sr_busy = true;
+                self.sr_alive.store(true, Ordering::Relaxed);
+                let res = self.sr_result.clone();
+                let alive = self.sr_alive.clone();
+                std::thread::spawn(move || {
+                    eprintln!("SR thread start");
+                    let r = src.map(|s| crate::sr_engine::upscale(&s));
+                    eprintln!(
+                        "SR thread done ok={}",
+                        r.as_ref().map(|x| x.is_ok()).unwrap_or(false)
+                    );
+                    *res.lock().unwrap() = r;
+                    alive.store(false, Ordering::SeqCst);
+                });
+            } else if demo == "portrait" {
+                self.bg_portrait = true;
+                self.show_bg_modal = true;
+                if matches!(self.bg_deps.phase(), BgPhase::Idle) {
+                    self.bg_deps.check();
+                }
+                self.bg_dirty = true;
+                if self.bg_alpha.is_none() && !self.bg_busy {
+                    self.bg_auto_run = true;
+                }
+            }
+        }
         if !self.initial_theme_applied {
             apply_theme(ctx, self.config.theme);
             self.initial_theme_applied = true;
@@ -1118,11 +1154,18 @@ impl eframe::App for MRSeeApp {
             let avail = ui.available_size();
 
             if self.sr_busy {
+                if std::env::var("MRSEE_DEMO").is_ok() {
+                    eprintln!(
+                        "SR poll busy res={}",
+                        self.sr_result.lock().unwrap().is_some()
+                    );
+                }
                 if let Some(r) = self.sr_result.lock().unwrap().take() {
                     self.sr_busy = false;
                     self.bg_auto_run = false;
                     match r {
                         Ok(img) => {
+                            eprintln!("SR OK {}x{}", img.width(), img.height());
                             if let Some(p) = self.photo.as_mut() {
                                 let rgba = img.to_rgba8();
                                 let size = [rgba.width() as usize, rgba.height() as usize];
@@ -1138,12 +1181,17 @@ impl eframe::App for MRSeeApp {
                             }
                             self.status_msg = t.enhanced.to_string();
                         }
-                        Err(e) => self.status_msg = e,
+                        Err(e) => {
+                            eprintln!("SR ERR {e}");
+                            self.status_msg = e;
+                        }
                     }
                 } else if !self.sr_alive.load(Ordering::Relaxed) {
                     self.sr_busy = false;
                     self.bg_auto_run = false;
                 }
+                // egui no repinta en reposo: pedir frames mientras hay trabajo.
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
 
             if let Some(photo) = &self.photo {
@@ -2223,6 +2271,9 @@ impl eframe::App for MRSeeApp {
                     match r {
                         Ok(alpha) => {
                             self.bg_alpha = Some(alpha);
+                            if let Some(a) = &self.bg_alpha {
+                                eprintln!("BG alpha {}x{}", a.width(), a.height());
+                            }
                             self.bg_dirty = true;
                             self.status_msg = t.bg_done.to_string();
                         }
@@ -2231,13 +2282,20 @@ impl eframe::App for MRSeeApp {
                 } else if self.bg_busy && !self.bg_thread_alive.load(Ordering::Relaxed) {
                     self.bg_busy = false;
                 }
+                if self.bg_busy {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
 
                 // Reconstruir la textura de previsualización si cambió algo.
                 if self.bg_dirty
                     && let Some(src) = &source
                 {
                     let composed = match &self.bg_alpha {
-                        Some(alpha) if self.bg_portrait => bg_engine::compose_blur(src, alpha, 12),
+                        Some(alpha) if self.bg_portrait => {
+                            let c = bg_engine::compose_blur(src, alpha, 12);
+                            eprintln!("PORTRAIT composed {}x{}", c.width(), c.height());
+                            c
+                        }
                         Some(alpha) if self.bg_transparent => {
                             bg_engine::compose_checker(src, alpha, 16)
                         }
